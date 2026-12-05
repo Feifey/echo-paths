@@ -14,8 +14,8 @@ WCAG is written for web content. For a native app, this document follows WCAG 2.
 | **Voice Control** | Each button's spoken name matches its visible label ("Explore", "Go to", "Pause", "Helper", "What's ahead"), and some have extra names ("Places", "Describe", "Resume"). |
 | **Larger Text (Dynamic Type)** | All text uses system text styles and grows up to the largest accessibility size. Nothing shrinks or truncates. At accessibility sizes, the main buttons stack in one scrolling column with the icon beside the label. Onboarding scrolls. |
 | **Bold Text** | Handled automatically by the system text styles. |
-| **Increase Contrast** | Backgrounds become fully opaque black, and borders become solid white. |
-| **Reduce Transparency** | Backgrounds become fully opaque. |
+| **Increase Contrast** | The camera picture is hidden behind solid black, cards become fully opaque, and borders become solid white. |
+| **Reduce Transparency** | The camera picture is hidden and cards become fully opaque. |
 | **Reduce Motion** | The moving scan-mesh overlay is off by default. No other custom animations are used. |
 | **Differentiate Without Color** | The selected mode shows a checkmark and a thicker border, not just yellow. |
 | **Button Shapes** | Every button has a visible filled or outlined shape. |
@@ -33,7 +33,7 @@ WCAG is written for web content. For a native app, this document follows WCAG 2.
 | 1.3.3 Sensory characteristics | Instructions name each button and number the main screen from top to bottom, never only a location or color. Every setup step is announced as "Step N of 7". |
 | 1.3.4 Orientation | Portrait and landscape both work. |
 | 1.4.1 Use of color | The selected state uses a checkmark and border, and the selected trait for VoiceOver. |
-| 1.4.3 Contrast (minimum) | The main screen has an opaque black background. White on black is 21:1, black on yellow and white about 14:1 and 21:1, and yellow on the dark gray readout card about 12:1. |
+| 1.4.3 Contrast (minimum) | Text sits on cards that are 80% black over the camera, so even over a white wall white text is about 10:1 and yellow about 9:1. Black on yellow and on white buttons is about 14:1 and 21:1. |
 | 1.4.4 Resize text | Dynamic Type works up to the largest size, with no text shrinking. |
 | 1.4.10 Reflow | Content scrolls instead of being cut off at large text sizes and in landscape. |
 | 1.4.11 Non-text contrast | Button borders are at least 70% white on dark, or solid white with Increase Contrast. |

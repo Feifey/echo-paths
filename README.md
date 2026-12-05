@@ -22,7 +22,7 @@ The camera only turns on after **Start**. To replay setup: **Helper → More too
 
 ## Main screen
 
-The screen is built for low vision: black background (the camera picture is hidden for contrast), one large readout, and five big buttons. From top to bottom:
+The screen is built for low vision: the live camera behind dark, see-through cards so the text stays readable (with Increase Contrast or Reduce Transparency on, the background turns solid black), one large readout, and five big buttons. From top to bottom:
 
 1. **Readout.** Very large text, such as "Clear", "2.1 m" or "Arrived", with an arrow pointing the way. Tap it to hear it again.
 2. **What's ahead?** Says what is in front of you (door, wall, seat, table, window) and how far it is. A two-finger double-tap does the same with VoiceOver on.

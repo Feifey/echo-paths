@@ -2,13 +2,16 @@ import RealityKit
 import SwiftUI
 
 /// Root: the AR session always runs underneath.
-/// The person walking sees the main screen (solid black, no camera picture: highest contrast).
-/// A sighted helper opens the Helper screen, which shows the camera for marking places.
+/// The main screen shows the live camera behind dark, readable cards.
+/// With Increase Contrast or Reduce Transparency on, the camera is hidden behind solid black.
+/// A sighted helper opens the Helper screen to mark places.
 struct ContentView: View {
     @StateObject private var echo = EchoSession()
     @State private var showOnboarding = false
     @State private var showHelper = false
     @AppStorage("hasOnboarded") private var hasOnboarded = false
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         ZStack {
@@ -22,7 +25,7 @@ struct ContentView: View {
                            onReplaySetup: { showHelper = false; showOnboarding = true })
             } else {
                 MainView(echo: echo, onOpenHelper: { showHelper = true })
-                    .background(Color.black.ignoresSafeArea())
+                    .background((contrast == .increased || reduceTransparency ? Color.black : Color.clear).ignoresSafeArea())
             }
         }
         .onAppear {
@@ -167,7 +170,7 @@ struct ReadoutCard: View {
             }
             .padding(20)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 28))
+            .readableBackground(RoundedRectangle(cornerRadius: 28))   // camera shows faintly through
             .overlay(RoundedRectangle(cornerRadius: 28).stroke(.yellow, lineWidth: 2))
             .contentShape(RoundedRectangle(cornerRadius: 28))
         }
@@ -508,7 +511,7 @@ private struct ReadableBackground<S: Shape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        // Over the live camera (helper screen), 80% black keeps text above 4.5:1 (WCAG 1.4.3).
+        // Over the live camera, 80% black keeps text above 4.5:1 (WCAG 1.4.3).
         // Increase Contrast or Reduce Transparency makes it fully opaque.
         let solid = contrast == .increased || reduceTransparency
         content.background(Color.black.opacity(solid ? 1 : 0.8), in: shape)
