@@ -86,6 +86,13 @@ final class SpatialAudio {
         startIfNeeded()
     }
 
+    /// True when sound can come from left and right: wired, Bluetooth or USB headphones.
+    /// The phone's own speaker can't show direction.
+    var headphonesConnected: Bool {
+        let stereoPorts: Set<AVAudioSession.Port> = [.headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP, .usbAudio]
+        return AVAudioSession.sharedInstance().currentRoute.outputs.contains { stereoPorts.contains($0.portType) }
+    }
+
     /// azimuth: radians, negative = left, positive = right. distance in meters (closer = louder).
     func ping(azimuth: Float, distance: Float, high: Bool = false) {
         startIfNeeded()

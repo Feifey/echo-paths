@@ -1,34 +1,35 @@
 import RealityKit
 import SwiftUI
 
+/// Root: the AR session always runs underneath.
+/// The person walking sees the main screen (solid black, no camera picture: highest contrast).
+/// A sighted helper opens the Helper screen, which shows the camera for marking places.
 struct ContentView: View {
     @StateObject private var echo = EchoSession()
-    @State private var showMark = false
-    @State private var showPoints = false
     @State private var showOnboarding = false
+    @State private var showHelper = false
     @AppStorage("hasOnboarded") private var hasOnboarded = false
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ZStack {
-            // The camera picture carries no information for VoiceOver; everything it shows is spoken or in the readout.
             ARContainer(arView: echo.arView)
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
 
-            VStack(spacing: 12) {
-                header.accessibilitySortPriority(2)
-                Spacer(minLength: 0)
-                if echo.supportsLiDAR { controls.accessibilitySortPriority(1) }
+            if showHelper {
+                HelperView(echo: echo,
+                           onDone: { showHelper = false },
+                           onReplaySetup: { showHelper = false; showOnboarding = true })
+            } else {
+                MainView(echo: echo, onOpenHelper: { showHelper = true })
+                    .background(Color.black.ignoresSafeArea())
             }
-            .padding()
         }
-        // VoiceOver Magic Tap (two-finger double-tap): the most-used action.
-        .accessibilityAction(.magicTap) { echo.describeAhead() }
         .onAppear {
             if hasOnboarded { echo.start() } else { showOnboarding = true }
         }
         .onChange(of: showOnboarding) { _, shown in echo.paused = shown }
+        .onChange(of: showHelper) { _, open in echo.helperOpen = open }
         .fullScreenCover(isPresented: $showOnboarding) {
             OnboardingView(echo: echo) {
                 hasOnboarded = true
@@ -37,177 +38,327 @@ struct ContentView: View {
                 echo.start()
             }
         }
-        .sheet(isPresented: $showMark) { MarkSheet(echo: echo) }
-        .sheet(isPresented: $showPoints) { PointsSheet(echo: echo) }
+    }
+}
+
+// MARK: - Main screen (for the person walking)
+
+/// Top to bottom, the order onboarding describes:
+/// readout card · What's ahead? · Explore | Go to · Pause | Helper.
+/// Big targets sit in the bottom half, within thumb reach while holding the phone like a flashlight.
+struct MainView: View {
+    @ObservedObject var echo: EchoSession
+    let onOpenHelper: () -> Void
+    @State private var showPlaces = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var pairLayout: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
     }
 
-    // MARK: - Header
-
-    private var header: some View {
-        VStack(spacing: 8) {
-            Text(echo.status)
-                .font(.footnote.weight(.semibold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .readableBackground(Capsule())
-                .accessibilityLabel("Status: \(echo.status)")
-            if !echo.readout.isEmpty {
-                Text(echo.readout)
-                    .font(.system(.largeTitle, design: .rounded, weight: .heavy))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.yellow)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .readableBackground(RoundedRectangle(cornerRadius: 18))
-                    .accessibilityLabel(echo.readout.spokenForm)
-                    .accessibilityAddTraits(.updatesFrequently)
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                ScrollView { content }   // very large text: scroll instead of cutting off (WCAG 1.4.10)
+            } else {
+                content
             }
         }
+        // VoiceOver Magic Tap (two-finger double-tap): the most-used action.
+        .accessibilityAction(.magicTap) { echo.describeAhead() }
+        .sheet(isPresented: $showPlaces) { PlacesSheet(echo: echo) }
     }
 
-    // MARK: - Controls
+    private var content: some View {
+        VStack(spacing: 12) {
+            ReadoutCard(readout: echo.readout, mode: echo.mode, paused: echo.feedbackPaused) {
+                echo.repeatReadout()
+            }
+            .frame(minHeight: typeSize.isAccessibilitySize ? 320 : 0)
 
-    @ViewBuilder private var controls: some View {
-        if typeSize.isAccessibilitySize {
-            // Very large text: two columns that scroll, so nothing is cut off or shrunk (WCAG 1.4.4, 1.4.10).
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                    modeButtons
-                    actionButtons
+            BigButton(title: "What's ahead?", systemImage: "eye.fill", prominent: true,
+                      hint: "Says what is in front of the camera and how far away it is.",
+                      inputLabels: ["What's ahead", "Ahead", "Describe"]) {
+                echo.describeAhead()
+            }
+
+            pairLayout {
+                BigButton(title: "Explore", systemImage: Mode.explore.symbol,
+                          selected: echo.mode == .explore, hint: Mode.explore.hint,
+                          inputLabels: ["Explore"]) {
+                    echo.select(.explore)
+                }
+                BigButton(title: echo.target.map { "Going to \($0.name)" } ?? "Go to…",
+                          systemImage: Mode.goTo.symbol,
+                          selected: echo.mode == .goTo, hint: Mode.goTo.hint,
+                          inputLabels: ["Go to", "Places"]) {
+                    showPlaces = true
                 }
             }
-            .frame(maxHeight: 440)
-        } else {
-            VStack(spacing: 10) {
-                HStack(spacing: 10) { modeButtons }
-                HStack(spacing: 10) { actionButtons }
-            }
-        }
-    }
 
-    @ViewBuilder private var modeButtons: some View {
-        ForEach(Mode.allCases) { m in
-            BigButton(title: m.rawValue, systemImage: m.symbol, selected: echo.mode == m,
-                      hint: m.hint, inputLabels: [m.rawValue, "\(m.rawValue) mode"]) {
-                echo.select(m)
+            pairLayout {
+                BigButton(title: echo.feedbackPaused ? "Resume" : "Pause",
+                          systemImage: echo.feedbackPaused ? "play.fill" : "pause.fill",
+                          selected: echo.feedbackPaused,
+                          hint: echo.feedbackPaused ? "Turns sound and vibration back on."
+                                                    : "Turns off all sound and vibration.",
+                          inputLabels: ["Pause", "Resume"]) {
+                    echo.togglePause()
+                }
+                BigButton(title: "Helper", systemImage: "person.2.fill",
+                          hint: "For a sighted helper: mark places, save the map and other tools.",
+                          inputLabels: ["Helper", "Helper tools"]) {
+                    onOpenHelper()
+                }
             }
         }
-    }
-
-    @ViewBuilder private var actionButtons: some View {
-        BigButton(title: "What's ahead?", systemImage: "eye.fill",
-                  hint: "Says what is in front of the camera and how far away it is.",
-                  inputLabels: ["What's ahead", "Ahead", "Describe"]) {
-            echo.describeAhead()
-        }
-        BigButton(title: "Mark", systemImage: "mappin.and.ellipse",
-                  hint: "Saves the place you are pointing at or standing in, with a name.",
-                  inputLabels: ["Mark", "Save point"]) {
-            echo.prepareMark()
-            showMark = true
-        }
-        BigButton(title: "Points", systemImage: "list.bullet",
-                  hint: "Lists saved points. Choose one to be guided there.",
-                  inputLabels: ["Points", "Saved points"]) {
-            showPoints = true
-        }
-        Menu {
-            Button(echo.feedbackPaused ? "Resume sound and vibration" : "Pause sound and vibration",
-                   systemImage: echo.feedbackPaused ? "play.fill" : "pause.fill") { echo.togglePause() }
-            Button("Save map", systemImage: "square.and.arrow.down") { echo.saveMap() }
-            Button("Load saved map", systemImage: "arrow.clockwise") { echo.loadMap() }
-                .disabled(!echo.hasSavedMap)
-            Toggle("Show scan mesh", isOn: $echo.showScan)
-            Button("How it works", systemImage: "questionmark.circle") { showOnboarding = true }
-            if echo.target != nil {
-                Button("Stop guiding", systemImage: "xmark") { echo.stopGuiding() }
-            }
-        } label: {
-            BigLabel(title: echo.feedbackPaused ? "Paused" : "More",
-                     systemImage: echo.feedbackPaused ? "pause.circle.fill" : "ellipsis.circle",
-                     selected: false)
-        }
-        .accessibilityLabel(echo.feedbackPaused ? "More, paused" : "More")
-        .accessibilityHint("Pause, save or load the map, scan display, and how it works.")
-        .accessibilityInputLabels([Text("More"), Text("Menu"), Text("Pause"), Text("Resume")])
+        .padding(16)
     }
 }
 
-struct ARContainer: UIViewRepresentable {
-    let arView: ARView
-    func makeUIView(context: Context) -> ARView { arView }
-    func updateUIView(_ uiView: ARView, context: Context) {}
-}
-
-// MARK: - Buttons
-
-/// Large, high-contrast buttons (at least 68 pt tall; Apple asks for 44 pt, WCAG 2.5.8 for 24 px).
-struct BigButton: View {
-    let title: String
-    let systemImage: String
-    var selected = false
-    var hint: String = ""
-    var inputLabels: [String] = []
+/// The one thing to look at: a big arrow or symbol, a huge number, one short sentence.
+/// Tapping it reads it aloud again.
+struct ReadoutCard: View {
+    let readout: Readout
+    let mode: Mode
+    let paused: Bool
     let action: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .largeTitle) private var iconSize: CGFloat = 84
+    @ScaledMetric(relativeTo: .largeTitle) private var headlineSize: CGFloat = 60
 
     var body: some View {
         Button(action: action) {
-            BigLabel(title: title, systemImage: systemImage, selected: selected)
-        }
-        .accessibilityLabel(title)
-        .accessibilityHint(hint)
-        .accessibilityInputLabels(inputLabels.isEmpty ? [Text(title)] : inputLabels.map { Text($0) })
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
+            VStack(spacing: 10) {
+                Text(paused ? "PAUSED" : mode.rawValue.uppercased())
+                    .font(.headline.weight(.heavy))
+                    .tracking(1.5)
+                    .foregroundStyle(.white.opacity(0.85))
 
-struct BigLabel: View {
-    let title: String
-    let systemImage: String
-    let selected: Bool
-    @Environment(\.colorSchemeContrast) private var contrast
+                Group {
+                    if let angle = readout.arrow {
+                        Image(systemName: "arrow.up")
+                            .rotationEffect(.radians(angle))
+                    } else {
+                        Image(systemName: readout.symbol)
+                    }
+                }
+                .font(.system(size: iconSize, weight: .bold))
+                .foregroundStyle(.yellow)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: readout.arrow)
 
-    var body: some View {
-        VStack(spacing: 4) {
-            Image(systemName: systemImage)
-                .font(.title2)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(.subheadline.weight(.bold))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 4)
-        .frame(maxWidth: .infinity, minHeight: 68)
-        .foregroundStyle(selected ? .black : .white)
-        .readableBackground(RoundedRectangle(cornerRadius: 16), fill: selected ? .yellow : nil)
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(selected ? Color.white : Color.white.opacity(contrast == .increased ? 1 : 0.7),
-                        lineWidth: selected ? 3 : 1.5)
-        )
-        // Selection is shown by a checkmark and a thicker border, not by color alone (WCAG 1.4.1).
-        .overlay(alignment: .topTrailing) {
-            if selected {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.headline)
-                    .foregroundStyle(.black, .white)
-                    .padding(6)
-                    .accessibilityHidden(true)
+                Text(readout.headline)
+                    .font(.system(size: headlineSize, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text(readout.detail)
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.yellow)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Label("Tap to hear again", systemImage: "speaker.wave.2.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.top, 4)
             }
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 28))
+            .overlay(RoundedRectangle(cornerRadius: 28).stroke(.yellow, lineWidth: 2))
+            .contentShape(RoundedRectangle(cornerRadius: 28))
         }
-        .contentShape(RoundedRectangle(cornerRadius: 16))
+        .buttonStyle(PressableStyle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(readout.spoken)
+        .accessibilityHint("Double-tap to hear this again.")
+        .accessibilityAddTraits([.isButton, .updatesFrequently])
+        .accessibilityInputLabels([Text("Repeat"), Text("Hear again")])
     }
 }
 
-// MARK: - Mark sheet
+// MARK: - Places (Go to)
 
-struct MarkSheet: View {
+struct PlacesSheet: View {
     @ObservedObject var echo: EchoSession
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let target = echo.target {
+                    Section {
+                        Button(role: .destructive) {
+                            echo.select(.explore)
+                            dismiss()
+                        } label: {
+                            Label("Stop going to \(target.name)", systemImage: "xmark.circle.fill")
+                                .font(.title3.weight(.semibold))
+                                .frame(minHeight: 52)
+                        }
+                    }
+                }
+
+                if echo.points.isEmpty {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("No saved places yet")
+                                .font(.title3.weight(.bold))
+                            Text("Ask a sighted helper to choose Helper, aim at a place like a door, and choose Mark.")
+                                .font(.body)
+                        }
+                        .padding(.vertical, 8)
+                        .accessibilityElement(children: .combine)
+                    }
+                } else {
+                    Section("Saved places") {
+                        ForEach(echo.points) { p in
+                            let distance = echo.distanceText(to: p)
+                            let isTarget = echo.target?.id == p.id
+                            Button {
+                                echo.guide(to: p)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: isTarget ? "location.fill" : "mappin.circle.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(.yellow)
+                                        .accessibilityHidden(true)
+                                    Text(p.name)
+                                        .font(.title2.weight(.bold))
+                                        .foregroundStyle(.primary)
+                                    Spacer(minLength: 8)
+                                    Text(distance)
+                                        .font(.title3)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(minHeight: 60)
+                            }
+                            .accessibilityLabel("\(p.name), \(distance.spokenForm)\(isTarget ? ", current destination" : "")")
+                            .accessibilityHint("Guides you here.")
+                            .accessibilityAction(named: "Delete") { echo.remove(p) }
+                            .contextMenu {
+                                Button("Delete", systemImage: "trash", role: .destructive) { echo.remove(p) }
+                            }
+                        }
+                        .onDelete { offsets in
+                            offsets.map { echo.points[$0] }.forEach(echo.remove)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Choose a Place")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { if !echo.points.isEmpty { EditButton() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } }
+            }
+        }
+        .presentationDetents([.large])
+    }
+}
+
+// MARK: - Helper screen (for a sighted helper)
+
+struct HelperView: View {
+    @ObservedObject var echo: EchoSession
+    let onDone: () -> Void
+    let onReplaySetup: () -> Void
+    @State private var naming = false
+    @State private var markStanding = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Helper")
+                    .font(.largeTitle.weight(.heavy))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Done", action: onDone)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 20)
+                    .frame(minHeight: 48)
+                    .background(Color.yellow, in: Capsule())
+                    .accessibilityHint("Returns to the main screen.")
+            }
+            .padding(12)
+            .readableBackground(RoundedRectangle(cornerRadius: 18))
+
+            Text("Aim the cross at a place, like a door, then choose Mark.")
+                .font(.body.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .padding(12)
+                .readableBackground(RoundedRectangle(cornerRadius: 14))
+
+            Spacer(minLength: 0)
+            Reticle().accessibilityHidden(true)
+            Text(echo.aimText.isEmpty ? "Measuring…" : "Aiming at: \(echo.aimText)")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.yellow)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .readableBackground(Capsule())
+                .accessibilityLabel(echo.aimText.isEmpty ? "Measuring" : "Aiming at \(echo.aimText.spokenForm)")
+                .accessibilityAddTraits(.updatesFrequently)
+            Spacer(minLength: 0)
+
+            BigButton(title: "Mark what I'm aiming at", systemImage: "scope", prominent: true,
+                      hint: "Saves the place under the cross. You'll name it next.",
+                      inputLabels: ["Mark", "Mark aim"]) {
+                echo.prepareMark()
+                markStanding = false
+                naming = true
+            }
+            HStack(spacing: 12) {
+                BigButton(title: "Mark where I'm standing", systemImage: "figure.stand",
+                          hint: "Saves your current spot. You'll name it next.",
+                          inputLabels: ["Mark here", "Mark standing"]) {
+                    echo.prepareMark()
+                    markStanding = true
+                    naming = true
+                }
+                Menu {
+                    Button("Save map", systemImage: "square.and.arrow.down") { echo.saveMap() }
+                    Button("Load saved map", systemImage: "arrow.clockwise") { echo.loadMap() }
+                        .disabled(!echo.hasSavedMap)
+                    Toggle("Show scan mesh", isOn: $echo.showScan)
+                    Button("Replay setup guide", systemImage: "questionmark.circle") { onReplaySetup() }
+                } label: {
+                    BigLabel(title: "More tools", systemImage: "ellipsis.circle", selected: false, prominent: false)
+                }
+                .accessibilityLabel("More tools")
+                .accessibilityHint("Save or load the map, show the scan, or replay the setup guide.")
+            }
+        }
+        .padding(16)
+        .sheet(isPresented: $naming) { NameSheet(echo: echo, standingHere: markStanding) }
+    }
+}
+
+/// Aiming cross with a dark outline, so it shows on light and dark surfaces.
+private struct Reticle: View {
+    var body: some View {
+        ZStack {
+            Circle().stroke(.black, lineWidth: 7)
+            Circle().stroke(.yellow, lineWidth: 3)
+            Image(systemName: "plus")
+                .font(.system(size: 34, weight: .bold))
+                .foregroundStyle(.yellow)
+                .shadow(color: .black, radius: 0, x: 1, y: 1)
+                .shadow(color: .black, radius: 0, x: -1, y: -1)
+        }
+        .frame(width: 92, height: 92)
+    }
+}
+
+struct NameSheet: View {
+    @ObservedObject var echo: EchoSession
+    let standingHere: Bool
+    @Environment(\.dismiss) private var dismiss
     @State private var custom = ""
-    @State private var standingHere = false
 
     private let presets = ["Door", "Exit", "Stairs", "Elevator", "Restroom", "Seat",
                            "Desk", "Exhibit 1", "Exhibit 2", "Exhibit 3"]
@@ -215,14 +366,7 @@ struct MarkSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                // Inline list with checkmarks: no truncation at large text sizes, unlike a segmented control.
-                Picker("Save the location of", selection: $standingHere) {
-                    Text("What I'm pointing at").tag(false)
-                    Text("Where I'm standing").tag(true)
-                }
-                .pickerStyle(.inline)
-
-                Section("Choose a name") {
+                Section(standingHere ? "Name the spot where you're standing" : "Name the place you aimed at") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 10)], spacing: 10) {
                         ForEach(presets, id: \.self) { name in
                             Button { save(name) } label: {
@@ -232,21 +376,20 @@ struct MarkSheet: View {
                             .controlSize(.large)
                             .tint(.yellow)
                             .foregroundStyle(.black)
-                            .accessibilityHint("Saves this point as \(name).")
+                            .accessibilityHint("Saves this place as \(name).")
                         }
                     }
                     .padding(.vertical, 4)
                 }
-
                 Section("Or type a name") {
-                    TextField("Point name", text: $custom)
+                    TextField("Place name", text: $custom)
                         .submitLabel(.done)
                         .onSubmit { if !trimmed.isEmpty { save(trimmed) } }
-                    Button("Save point") { save(trimmed) }
+                    Button("Save place") { save(trimmed) }
                         .disabled(trimmed.isEmpty)
                 }
             }
-            .navigationTitle("Mark a point")
+            .navigationTitle("Name This Place")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
@@ -262,86 +405,118 @@ struct MarkSheet: View {
     }
 }
 
-// MARK: - Points sheet
+// MARK: - Shared components
 
-struct PointsSheet: View {
-    @ObservedObject var echo: EchoSession
-    @Environment(\.dismiss) private var dismiss
+struct ARContainer: UIViewRepresentable {
+    let arView: ARView
+    func makeUIView(context: Context) -> ARView { arView }
+    func updateUIView(_ uiView: ARView, context: Context) {}
+}
+
+/// Large, high-contrast buttons, at least 72 pt tall (Apple asks for 44 pt; WCAG 2.5.8 for 24 px).
+struct BigButton: View {
+    let title: String
+    let systemImage: String
+    var selected = false
+    var prominent = false
+    var hint: String = ""
+    var inputLabels: [String] = []
+    let action: () -> Void
 
     var body: some View {
-        NavigationStack {
-            List {
-                if echo.points.isEmpty {
-                    Text("No points yet. Point at something and choose Mark.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(echo.points) { p in
-                    let distance = echo.distanceText(to: p)
-                    let isTarget = echo.target?.id == p.id
-                    Button {
-                        echo.guide(to: p)
-                        dismiss()
-                    } label: {
-                        HStack {
-                            Text(p.name).font(.title3.weight(.semibold))
-                            Spacer()
-                            Text(distance).foregroundStyle(.secondary)
-                            if isTarget {
-                                Image(systemName: "location.fill")
-                                    .foregroundStyle(.yellow)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .frame(minHeight: 44)
-                    }
-                    .accessibilityLabel("\(p.name), \(distance.spokenForm)\(isTarget ? ", current destination" : "")")
-                    .accessibilityHint("Guides you here.")
-                    // Delete without a swipe gesture (WCAG 2.5.1, VoiceOver actions rotor).
-                    .accessibilityAction(named: "Delete") { echo.remove(p) }
-                    .contextMenu {
-                        Button("Delete", systemImage: "trash", role: .destructive) { echo.remove(p) }
-                    }
-                }
-                .onDelete { offsets in
-                    offsets.map { echo.points[$0] }.forEach(echo.remove)
-                }
-            }
-            .navigationTitle("Saved points")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { if !echo.points.isEmpty { EditButton() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
+        Button(action: action) {
+            BigLabel(title: title, systemImage: systemImage, selected: selected, prominent: prominent)
         }
-        .presentationDetents([.medium, .large])
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(title)
+        .accessibilityHint(hint)
+        .accessibilityInputLabels(([title] + inputLabels).map { Text($0) })
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
-// MARK: - Helpers
+/// Color meaning is consistent everywhere: yellow = selected/current, white = main action, dark = other.
+struct BigLabel: View {
+    let title: String
+    let systemImage: String
+    let selected: Bool
+    var prominent = false
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var fill: Color { selected ? .yellow : prominent ? .white : Color(white: 0.16) }
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                HStack(spacing: 12) { icon; titleText.multilineTextAlignment(.leading); Spacer(minLength: 0) }
+            } else {
+                // Icon above the label, so short labels never break mid-word in half-width buttons.
+                VStack(spacing: 6) { icon; titleText.multilineTextAlignment(.center) }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: 80)
+        // Selection shown by a checkmark too, not by color alone (WCAG 1.4.1).
+        .overlay(alignment: .topTrailing) {
+            if selected {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3)
+                    .padding(8)
+                    .accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(selected || prominent ? .black : .white)
+        .background(fill, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20)
+                .stroke(selected ? Color.white : Color.white.opacity(contrast == .increased ? 1 : 0.7),
+                        lineWidth: selected ? 3 : 1.5)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 20))
+    }
+
+    private var icon: some View {
+        Image(systemName: systemImage)
+            .font(.title2.weight(.bold))
+            .accessibilityHidden(true)
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font(.title3.weight(.bold))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Instant press feedback (Apple: respond on touch-down). No scaling with Reduce Motion.
+struct PressableStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
 
 private struct ReadableBackground<S: Shape>: ViewModifier {
     let shape: S
-    let fill: Color?
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        // Over a live camera picture, 80% black keeps white and yellow text above 4.5:1 (WCAG 1.4.3).
+        // Over the live camera (helper screen), 80% black keeps text above 4.5:1 (WCAG 1.4.3).
         // Increase Contrast or Reduce Transparency makes it fully opaque.
         let solid = contrast == .increased || reduceTransparency
-        content.background(fill ?? Color.black.opacity(solid ? 1 : 0.8), in: shape)
+        content.background(Color.black.opacity(solid ? 1 : 0.8), in: shape)
     }
 }
 
 extension View {
-    func readableBackground<S: Shape>(_ shape: S, fill: Color? = nil) -> some View {
-        modifier(ReadableBackground(shape: shape, fill: fill))
-    }
-}
-
-extension String {
-    /// "Door · 3.2 m · left" → "Door, 3.2 meters, left" so VoiceOver doesn't say "m" or "middle dot".
-    var spokenForm: String {
-        replacingOccurrences(of: #"(\d) m\b"#, with: "$1 meters", options: .regularExpression)
-            .replacingOccurrences(of: " · ", with: ", ")
+    func readableBackground<S: Shape>(_ shape: S) -> some View {
+        modifier(ReadableBackground(shape: shape))
     }
 }

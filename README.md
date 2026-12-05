@@ -8,33 +8,42 @@ Built to work with VoiceOver, Voice Control, Dynamic Type, Increase Contrast, Re
 
 ## Onboarding
 
-On first launch, a 7-step walkthrough reads itself aloud, or speaks through VoiceOver when it's on:
+On first launch, a 7-step setup reads itself aloud, or speaks through VoiceOver when it's on. Every step starts with "Step N of 7", so you always know where you are and how much is left. The first step says it takes about 2 minutes. **Hear again** repeats the current step, and **Skip setup** is always there.
 
 1. Welcome
-2. How to hold the phone (like a flashlight, at chest height)
-3. Headphone check: play a sound from the left, ahead, and right
+2. Hold it like a flashlight (chest height, pointing ahead)
+3. Put on headphones. Directional sound needs headphones with separate left and right sound, like AirPods; spatial-audio headphones work best. The step shows live whether headphones are connected and plays a sound from the left, ahead and right.
 4. Feel the taps: far, very close, facing your goal, arrived
-5. The three modes
-6. Saving places with a helper
-7. Camera note, then **Start**
+5. Two modes: Explore and Go to
+6. The main screen, described from top to bottom
+7. Ready to start
 
-The camera only turns on after **Start**. Replay the walkthrough from **More → How it works**. For a demo, use it to explain the app before the blindfolded walk.
+The camera only turns on after **Start**. To replay setup: **Helper → More tools → Replay setup guide**.
+
+## Main screen
+
+The screen is built for low vision: black background (the camera picture is hidden for contrast), one large readout, and five big buttons. From top to bottom:
+
+1. **Readout.** Very large text, such as "Clear", "2.1 m" or "Arrived", with an arrow pointing the way. Tap it to hear it again.
+2. **What's ahead?** Says what is in front of you (door, wall, seat, table, window) and how far it is. A two-finger double-tap does the same with VoiceOver on.
+3. **Explore | Go to…** The two modes. The selected one is yellow with a checkmark.
+4. **Pause | Helper.** Pause stops all sound, vibration and speech. Helper opens the screen for a sighted helper.
 
 ## Modes
 
 | Mode | What it does |
 |---|---|
-| **Sense** | Works like a haptic cane. The phone taps faster and harder as an obstacle in a body-wide corridor ahead gets closer, from 3 m in. The floor and ceiling are ignored. |
-| **Path** | Plays a ping from the most open direction. Follow the sound. It says "Blocked" when every direction is closer than 1 m. |
-| **Guide** | Guides you to a saved point. 3D sound comes from the point's direction and gets higher in pitch when you face it, a soft tap means you're on course, the distance is spoken every 8 s, and it announces when you arrive. Obstacle taps still warn you. |
+| **Explore** | The default. The phone taps faster as something ahead gets closer, from 3 m in. Under 1.5 m, if a side is open, it plays a ping from the way around and the arrow points there. If every side is blocked, it says "Blocked. Turn slowly to find a way." |
+| **Go to** | Pick a saved place. A sound comes from its direction and a soft tap means you're facing it. The distance is spoken every 8 s, obstacles still tap, and it says "Arrived" and switches back to Explore. |
 
-**Buttons**
-- **What's ahead?** speaks the surface type at the center of the screen (door, wall, seat, table, window, floor) and its distance, using the LiDAR scan.
-- **Mark** saves a named point, either *what you're pointing at* or *where you're standing*.
-- **Points** lists saved points. Tap one to start guiding there, or swipe to delete it.
-- **More** has Save map (keeps the scan and points after the app closes), Load saved map, and Show scan mesh.
+Without headphones (or with Mono Audio on), Echo Paths says the direction out loud instead, such as "slightly left", and announces when headphones connect or disconnect.
 
-Wear headphones (AirPods work best) so the direction of the sound is clear.
+## Helper screen
+
+For a sighted helper setting up places before the walk. It shows the camera with a crosshair and says what it's aimed at.
+
+- **Mark what I'm aiming at** or **Mark where I'm standing**, then pick a name (Door, Exit, Seat…) or type one.
+- **More tools:** Save map (keeps places after the app closes), Load saved map, Show scan mesh, Replay setup guide.
 
 ## Running it on the iPhone
 
@@ -52,7 +61,7 @@ With a free Apple ID, the app stops opening after 7 days. Press Run again to ren
 
 ## Demo script
 
-1. Open the app and walk around the room for 20–30 seconds so the mesh fills in.
-2. Point at the door, tap **Mark**, then **Door**. Mark an object too.
-3. **More → Save map**.
-4. Have a blindfolded volunteer choose **Points → Door** and walk there using sound and taps only.
+1. Open **Helper** and walk around the room for 20 to 30 seconds so the scan fills in.
+2. Aim at the door, tap **Mark what I'm aiming at**, then **Door**. Mark another object too.
+3. **More tools → Save map**, then **Done**.
+4. A blindfolded volunteer wearing AirPods walks in **Explore** to feel obstacle taps, then chooses **Go to… → Door** and walks there by sound and taps alone.
