@@ -38,6 +38,19 @@ final class Haptics {
         })
     }
 
+    /// "You're facing it": a quick, crisp double tap, repeated. Rhythm and sharpness make it
+    /// unlike the single, dull taps that mean an obstacle is far away.
+    func doubleTaps(count: Int, interval: Double) {
+        play((0..<count).flatMap { i -> [CHHapticEvent] in
+            [0.0, 0.1].map { offset in
+                CHHapticEvent(eventType: .hapticTransient, parameters: [
+                    .init(parameterID: .hapticIntensity, value: 0.7),
+                    .init(parameterID: .hapticSharpness, value: 1.0),
+                ], relativeTime: Double(i) * interval + offset)
+            }
+        })
+    }
+
     /// Three rising taps: saved, arrived, found.
     func success() {
         play((0..<3).map { i in
@@ -66,6 +79,9 @@ final class SpatialAudio {
     private let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
     private lazy var highPing = makePing(frequency: 880, duration: 0.14)
     private lazy var lowPing = makePing(frequency: 523, duration: 0.16)
+    /// Behind you: a low double pulse ("bum-bum"). Headphones alone can't make front and back
+    /// sound different enough, so behind gets its own pitch and rhythm.
+    private lazy var behindPing = makeDoublePulse(frequency: 262)
     /// Explore's path sound: shorter and softer than Go to's ping, so the two are easy to tell apart.
     private lazy var pathTick = makePing(frequency: 1_320, duration: 0.06)
     private var configObserver: NSObjectProtocol?
@@ -119,7 +135,8 @@ final class SpatialAudio {
 
     /// azimuth: radians, negative = left, positive = right. distance in meters (closer = louder).
     func ping(azimuth: Float, distance: Float, high: Bool = false) {
-        play(high ? highPing : lowPing, azimuth: azimuth, distance: distance, volume: 1)
+        let behind = abs(azimuth) > .pi / 2
+        play(behind ? behindPing : high ? highPing : lowPing, azimuth: azimuth, distance: distance, volume: 1)
     }
 
     private func play(_ buffer: AVAudioPCMBuffer, azimuth: Float, distance: Float, volume: Float) {
@@ -131,7 +148,7 @@ final class SpatialAudio {
         let wide = mag < 0.5 ? mag * 1.8 : 0.9 + (min(mag, .pi) - 0.5) * (.pi - 0.9) / (.pi - 0.5)
         let a = wide * (azimuth < 0 ? -1 : 1)
         // Headphones blur front and back. Muffle sounds behind you so they're easy to tell apart.
-        player.occlusion = wide > .pi / 2 ? -14 * (wide - .pi / 2) / (.pi / 2) : 0
+        player.occlusion = wide > .pi / 2 ? -8 - 12 * (wide - .pi / 2) / (.pi / 2) : 0
         let d = min(max(distance, 1), 6)
         // The listener faces -z, so "straight ahead" is (0, 0, -d).
         player.position = AVAudio3DPoint(x: sin(a) * d, y: 0, z: -cos(a) * d)
@@ -152,6 +169,22 @@ final class SpatialAudio {
         } catch {
             print("Audio unavailable: \(error)")
         }
+    }
+
+    /// Two short low pulses, 0.2 s apart.
+    private func makeDoublePulse(frequency: Float) -> AVAudioPCMBuffer {
+        let single = makePing(frequency: frequency, duration: 0.12)
+        let gap = AVAudioFrameCount(format.sampleRate * 0.08)
+        let total = single.frameLength * 2 + gap
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: total)!
+        buffer.frameLength = total
+        let out = buffer.floatChannelData![0], src = single.floatChannelData![0]
+        for i in 0..<Int(total) { out[i] = 0 }
+        for i in 0..<Int(single.frameLength) {
+            out[i] = src[i]
+            out[i + Int(single.frameLength + gap)] = src[i]
+        }
+        return buffer
     }
 
     /// A click plus a tone with overtones. A pure sine wave is very hard to place in space;

@@ -229,14 +229,14 @@ struct OnboardingStep {
             title: "Put on headphones",
             body: "Directional sound needs headphones with left and right sound, like AirPods. Spatial audio headphones work best. The phone speaker can't show direction.",
             tryIt: .sound,
-            spokenHint: "To test, choose the four Play sound buttons: left, ahead, right and behind. The sound behind you is muffled. Then choose Next."
+            spokenHint: "To test, choose the four Play sound buttons: left, ahead, right and behind. Behind you is a low, muffled double pulse. Then choose Next."
         ),
         OnboardingStep(
             symbol: "hand.tap.fill",
             title: "Feel the taps",
-            body: "Slow, light taps mean something is far away. Fast, strong taps mean slow down. Something is close.",
+            body: "Slow, soft single taps: an obstacle is far. Fast, strong taps: it's close, slow down. A quick double tap: you're facing your goal. Three rising taps: you've arrived.",
             tryIt: .taps,
-            spokenHint: "To try each pattern, choose the four Feel buttons. Then choose Next."
+            spokenHint: "To feel each pattern, choose the four Feel buttons. Then choose Next."
         ),
         OnboardingStep(
             symbol: "figure.walk",

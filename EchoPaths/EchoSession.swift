@@ -430,8 +430,8 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         if let ahead = reading?.ahead, ahead < 0.9 {
             obstacleTaps(now, ahead: ahead, range: 0.9)          // obstacle warning wins
         } else if facing, now >= nextTap {
-            haptics.tap(intensity: 0.5, sharpness: 0.3)          // "you're on course"
-            nextTap = now + 0.6
+            haptics.doubleTaps(count: 1, interval: 0)            // "you're facing it"
+            nextTap = now + 1.0
         }
 
         if now >= nextPing {
@@ -472,7 +472,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     private func obstacleTaps(_ now: CFTimeInterval, ahead: Float, range: Float) {
         guard ahead < range, now >= nextTap else { return }
         let t = max(0, min(1, (ahead - 0.3) / max(0.1, range - 0.3)))   // 0 = very close, 1 = edge of range
-        haptics.tap(intensity: 1 - 0.6 * t, sharpness: 0.8 - 0.5 * t)
+        haptics.tap(intensity: 1 - 0.6 * t, sharpness: 0.9 - 0.8 * t)   // far: dull single thud; close: sharp
         nextTap = now + Double(0.07 + 0.6 * t)
     }
 
@@ -503,9 +503,9 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     func speak(_ text: String) { voice.say(text) }
     func previewSound(azimuth: Float) { audio.ping(azimuth: azimuth, distance: 1.5, high: true) }
-    func previewFar() { haptics.taps(count: 4, interval: 0.6, intensity: 0.4, sharpness: 0.3) }
+    func previewFar() { haptics.taps(count: 4, interval: 0.67, intensity: 0.4, sharpness: 0.1) }
     func previewClose() { haptics.taps(count: 14, interval: 0.08, intensity: 1, sharpness: 0.8) }
-    func previewOnCourse() { haptics.taps(count: 3, interval: 0.6, intensity: 0.5, sharpness: 0.3) }
+    func previewOnCourse() { haptics.doubleTaps(count: 3, interval: 1.0) }
     func previewArrived() { haptics.success() }
 
     // MARK: - Actions
