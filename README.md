@@ -43,8 +43,10 @@ The sounds are short clicks with overtones, which ears can place much better tha
 
 For a sighted helper setting up places before the walk. A short guide opens the first time (and from the **?** button). It shows the camera with a crosshair and says what it's aimed at.
 
-- **Mark what I'm aiming at** or **Mark where I'm standing**, then pick a name (Door, Exit, Seat…) or type one.
-- **More tools:** Save map (keeps places after the app closes), Load saved map, Show scan mesh, Replay setup guide.
+- **Mark what I'm aiming at** or **Mark where I'm standing**, then pick a name (Door, Exit, Seat…) or type one. "Where I'm standing" saves the spot under your feet; there's no need to point the phone down.
+- **More tools:** Save map… (you name it, such as "Studio"; the same name replaces that map), Saved maps… (pick one to load, swipe or long-press to delete), Show scan mesh, Replay setup guide.
+
+Maps are stored only on the phone, in the app's private storage, one file per map. After loading a map, stand where it was scanned and look around slowly; the app says "Found Studio. Your places are back."
 
 ## Running it on the iPhone
 
@@ -64,5 +66,5 @@ With a free Apple ID, the app stops opening after 7 days. Press Run again to ren
 
 1. Open **Helper** and walk around the room for 20 to 30 seconds so the scan fills in.
 2. Aim at the door, tap **Mark what I'm aiming at**, then **Door**. Mark another object too.
-3. **More tools → Save map**, then **Done**.
+3. **More tools → Save map…**, name it (for example "Classroom"), then **Done**. On demo day, **More tools → Saved maps… → Classroom**.
 4. A blindfolded volunteer wearing AirPods walks in **Explore** to feel obstacle taps, then chooses **Go to… → Door** and walks there by sound and taps alone.

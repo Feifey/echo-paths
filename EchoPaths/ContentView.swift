@@ -301,6 +301,8 @@ struct HelperView: View {
     @State private var naming = false
     @State private var markStanding = false
     @State private var showGuide = false
+    @State private var savingMap = false
+    @State private var choosingMap = false
     @AppStorage("seenHelperGuide") private var seenHelperGuide = false
 
     var body: some View {
@@ -359,15 +361,15 @@ struct HelperView: View {
             }
             HStack(spacing: 12) {
                 BigButton(title: "Mark where I'm standing", systemImage: "figure.stand",
-                          hint: "Saves your current spot. You'll name it next.",
+                          hint: "Saves the spot under your feet. No need to point the phone down. You'll name it next.",
                           inputLabels: ["Mark here", "Mark standing"]) {
                     echo.prepareMark()
                     markStanding = true
                     naming = true
                 }
                 Menu {
-                    Button("Save map", systemImage: "square.and.arrow.down") { echo.saveMap() }
-                    Button("Load saved map", systemImage: "arrow.clockwise") { echo.loadMap() }
+                    Button("Save map…", systemImage: "square.and.arrow.down") { savingMap = true }
+                    Button("Saved maps…", systemImage: "map") { choosingMap = true }
                         .disabled(!echo.hasSavedMap)
                     Toggle("Show scan mesh", isOn: $echo.showScan)
                     Button("Replay setup guide", systemImage: "questionmark.circle") { onReplaySetup() }
@@ -375,12 +377,14 @@ struct HelperView: View {
                     BigLabel(title: "More tools", systemImage: "ellipsis.circle", selected: false, prominent: false)
                 }
                 .accessibilityLabel("More tools")
-                .accessibilityHint("Save or load the map, show the scan, or replay the setup guide.")
+                .accessibilityHint("Save or open a map, show the scan, or replay the setup guide.")
             }
         }
         .padding(16)
         .sheet(isPresented: $naming) { NameSheet(echo: echo, standingHere: markStanding) }
         .sheet(isPresented: $showGuide) { HelperGuide(echo: echo) }
+        .sheet(isPresented: $savingMap) { SaveMapSheet(echo: echo) }
+        .sheet(isPresented: $choosingMap) { MapsSheet(echo: echo) }
         .onAppear {
             if !seenHelperGuide { seenHelperGuide = true; showGuide = true }
         }
@@ -394,9 +398,9 @@ struct HelperGuide: View {
 
     private let steps: [(String, String)] = [
         ("figure.walk", "Walk around the room for about 20 seconds, so the phone can scan it."),
-        ("scope", "Aim the cross at a place, like a door, and choose Mark what I'm aiming at. Or stand on a spot and choose Mark where I'm standing."),
+        ("scope", "Aim the cross at a place, like a door, and choose Mark what I'm aiming at. Or stand on a spot and choose Mark where I'm standing. It saves the spot under your feet, so there's no need to point the phone down."),
         ("character.cursor.ibeam", "Pick a name, like Door, or type one."),
-        ("square.and.arrow.down", "Choose More tools, then Save map, so the places are kept after the app closes."),
+        ("square.and.arrow.down", "Choose More tools, then Save map, and give the map a name, like Studio. The room and its places are kept after the app closes. To use it again later, choose More tools, then Saved maps."),
         ("checkmark.circle.fill", "Choose Done and hand the phone back. They choose Go to, then the place, and follow the sound."),
     ]
 
@@ -512,6 +516,120 @@ struct NameSheet: View {
     private func save(_ name: String) {
         echo.savePoint(named: name, standingHere: standingHere)
         dismiss()
+    }
+}
+
+// MARK: - Maps
+
+/// The helper types a name for the map. Using an existing name replaces that map.
+struct SaveMapSheet: View {
+    @ObservedObject var echo: EchoSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @FocusState private var focused: Bool
+
+    private var cleaned: String { EchoSession.cleanMapName(name) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("For example, Studio or Classroom", text: $name)
+                        .focused($focused)
+                        .submitLabel(.done)
+                        .onSubmit(save)
+                        .accessibilityLabel("Map name")
+                } header: {
+                    Text("Map name")
+                } footer: {
+                    if echo.mapExists(named: name) {
+                        Text("A map called \(cleaned) already exists. Saving replaces it.")
+                    } else {
+                        Text("Saves this room and its \(echo.points.count) place\(echo.points.count == 1 ? "" : "s") on this phone.")
+                    }
+                }
+                Section {
+                    Button(echo.mapExists(named: name) ? "Replace \(cleaned)" : "Save map", action: save)
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .disabled(cleaned.isEmpty)
+                }
+            }
+            .navigationTitle("Save Map")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+            .onAppear {
+                name = echo.currentMapName ?? ""
+                focused = true
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func save() {
+        guard !cleaned.isEmpty else { return }
+        echo.saveMap(named: cleaned)
+        dismiss()
+    }
+}
+
+/// Pick a saved map to load, or delete old ones.
+struct MapsSheet: View {
+    @ObservedObject var echo: EchoSession
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(echo.savedMaps) { map in
+                        Button {
+                            echo.loadMap(map)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(map.name).font(.title3.weight(.bold))
+                                    Text("Saved \(map.date.formatted(date: .abbreviated, time: .shortened))")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if map.name == echo.currentMapName {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(.yellow)
+                                        .accessibilityLabel("Current map")
+                                }
+                            }
+                            .frame(minHeight: 52)
+                        }
+                        .foregroundStyle(.primary)
+                        .accessibilityHint("Loads this map. Then look around slowly so the phone can find where you are.")
+                        .accessibilityAction(named: "Delete") { echo.deleteMap(map) }
+                        .contextMenu {
+                            Button("Delete", systemImage: "trash", role: .destructive) { echo.deleteMap(map) }
+                        }
+                    }
+                    .onDelete { offsets in
+                        offsets.map { echo.savedMaps[$0] }.forEach(echo.deleteMap)
+                    }
+                } footer: {
+                    Text("Loading a map replaces the places marked since the app opened. Stand where the map was scanned, then look around slowly.")
+                }
+            }
+            .navigationTitle("Saved Maps")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { EditButton() }
+                ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } }
+            }
+            .overlay {
+                if echo.savedMaps.isEmpty {
+                    ContentUnavailableView("No Saved Maps", systemImage: "map",
+                                           description: Text("Choose More tools, then Save map, to keep this room."))
+                }
+            }
+        }
     }
 }
 

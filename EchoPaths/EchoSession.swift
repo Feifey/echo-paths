@@ -42,6 +42,14 @@ struct Readout: Equatable {
     }
 }
 
+/// A saved scan of a room, with its places, named by the user ("Studio", "Classroom").
+struct SavedMap: Identifiable, Hashable {
+    let name: String
+    let url: URL
+    let date: Date
+    var id: URL { url }
+}
+
 struct SavedPoint: Identifiable, Hashable {
     let id: UUID
     let name: String
@@ -58,7 +66,10 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var readout = Readout.scanning("Move the phone slowly")
     @Published private(set) var points: [SavedPoint] = []
     @Published private(set) var target: SavedPoint?
-    @Published private(set) var hasSavedMap = false
+    @Published private(set) var savedMaps: [SavedMap] = []
+    /// The map that was last saved or loaded in this session, so saving again can offer the same name.
+    @Published private(set) var currentMapName: String?
+    var hasSavedMap: Bool { !savedMaps.isEmpty }
     @Published private(set) var feedbackPaused = false
     @Published private(set) var headphonesConnected = false
     /// What the helper's aiming cross is pointing at ("Door · 2.3 m").
@@ -110,14 +121,16 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     private var routeObserver: NSObjectProtocol?
 
     private static let pointPrefix = "ep:"
-    private static var mapURL: URL {
+    private static var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("echo-paths.worldmap")
     }
+    /// Each map is one file in the app's private Documents/Maps folder, named after the map.
+    private static var mapsFolder: URL { documents.appendingPathComponent("Maps", isDirectory: true) }
 
     override init() {
         super.init()
-        hasSavedMap = FileManager.default.fileExists(atPath: Self.mapURL.path)
+        migrateOldMap()
+        refreshMaps()
         headphonesConnected = audio.headphonesConnected
         routeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
@@ -496,7 +509,14 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     /// Remember where the phone points and stands at the moment a Mark button is pressed.
     func prepareMark() {
         pendingPointed = reading?.centerPoint
-        pendingStanding = arView.session.currentFrame.map { Pose($0.camera.transform).position }
+        // "Where I'm standing" is your feet, not the phone: step back to the body and down to the floor.
+        // No need to point the phone down. Guidance only uses distance across the floor anyway.
+        pendingStanding = arView.session.currentFrame.map {
+            let pose = Pose($0.camera.transform)
+            var p = pose.position - pose.forward * 0.25
+            p.y = (observedFloor ?? (p.y - DepthScan.assumedPhoneHeight)) + 0.05
+            return p
+        }
     }
 
     func savePoint(named name: String, standingHere: Bool) {
@@ -523,7 +543,10 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: - Saving the scanned space
 
-    func saveMap() {
+    /// Saves the scan and its places under a name. Saving with an existing name replaces that map.
+    func saveMap(named rawName: String) {
+        let name = Self.cleanMapName(rawName)
+        guard !name.isEmpty else { return }
         arView.session.getCurrentWorldMap { [weak self] map, _ in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -532,10 +555,14 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
                     return
                 }
                 do {
+                    try FileManager.default.createDirectory(at: Self.mapsFolder, withIntermediateDirectories: true)
                     let data = try NSKeyedArchiver.archivedData(withRootObject: map, requiringSecureCoding: true)
-                    try data.write(to: Self.mapURL, options: .atomic)
-                    self.hasSavedMap = true
-                    self.voice.say("Map saved with \(self.points.count) places.")
+                    try data.write(to: Self.url(forMap: name), options: .atomic)
+                    self.currentMapName = name
+                    self.refreshMaps()
+                    self.haptics.success()
+                    let count = self.points.count
+                    self.voice.say("Saved map \(name), with \(count) place\(count == 1 ? "" : "s").")
                 } catch {
                     self.voice.say("Couldn't save the map. Try again.")
                 }
@@ -543,17 +570,62 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
-    func loadMap() {
-        guard let data = try? Data(contentsOf: Self.mapURL),
+    func loadMap(_ saved: SavedMap) {
+        guard let data = try? Data(contentsOf: saved.url),
               let map = try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: data) else {
-            voice.say("No saved map yet.")
+            voice.say("Couldn't open \(saved.name).")
             return
         }
         for id in Array(anchorsByID.keys) { forget(id) }
         select(.explore, announce: false)
+        currentMapName = saved.name
         wasRelocalizing = true
         arView.session.run(makeConfig(map: map), options: [.resetTracking, .removeExistingAnchors])
-        voice.say("Map loaded. Look around slowly so I can find where you are.")
+        voice.say("Loading \(saved.name). Stand where you scanned and look around slowly so I can find where you are.")
+    }
+
+    func deleteMap(_ saved: SavedMap) {
+        try? FileManager.default.removeItem(at: saved.url)
+        if currentMapName == saved.name { currentMapName = nil }
+        refreshMaps()
+    }
+
+    func mapExists(named rawName: String) -> Bool {
+        let name = Self.cleanMapName(rawName)
+        return savedMaps.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    private func refreshMaps() {
+        let fm = FileManager.default
+        let urls = (try? fm.contentsOfDirectory(at: Self.mapsFolder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        savedMaps = urls
+            .filter { $0.pathExtension == "worldmap" }
+            .map { url in
+                let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                return SavedMap(name: url.deletingPathExtension().lastPathComponent, url: url, date: date)
+            }
+            .sorted { $0.date > $1.date }   // most recent first
+    }
+
+    /// The first version kept a single unnamed map; keep it as "My map".
+    private func migrateOldMap() {
+        let old = Self.documents.appendingPathComponent("echo-paths.worldmap")
+        guard FileManager.default.fileExists(atPath: old.path) else { return }
+        try? FileManager.default.createDirectory(at: Self.mapsFolder, withIntermediateDirectories: true)
+        try? FileManager.default.moveItem(at: old, to: Self.url(forMap: "My map"))
+    }
+
+    private static func url(forMap name: String) -> URL {
+        mapsFolder.appendingPathComponent(name).appendingPathExtension("worldmap")
+    }
+
+    /// Map names become file names, so drop characters files can't use.
+    static func cleanMapName(_ raw: String) -> String {
+        let bad = CharacterSet(charactersIn: "/\\:?%*|\"<>")
+        return String(raw.components(separatedBy: bad).joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .prefix(40))
     }
 
     // MARK: - ARSessionDelegate
@@ -609,7 +681,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             if wasRelocalizing {
                 wasRelocalizing = false
                 haptics.success()
-                voice.say("Found the saved map.")
+                voice.say("Found \(currentMapName ?? "the saved map"). Your places are back.")
             }
         case .notAvailable:
             status = "Camera tracking isn't available"
