@@ -117,6 +117,7 @@ struct OnboardingView: View {
                 TryButton(title: "Play sound on the left", systemImage: "arrow.left") { echo.previewSound(azimuth: -1.4) }
                 TryButton(title: "Play sound ahead", systemImage: "arrow.up") { echo.previewSound(azimuth: 0) }
                 TryButton(title: "Play sound on the right", systemImage: "arrow.right") { echo.previewSound(azimuth: 1.4) }
+                TryButton(title: "Play sound behind you", systemImage: "arrow.down") { echo.previewSound(azimuth: .pi) }
             }
         case .taps:
             VStack(spacing: 12) {
@@ -128,22 +129,22 @@ struct OnboardingView: View {
         case .modes:
             VStack(spacing: 12) {
                 InfoRow(symbol: Mode.explore.symbol, title: "Explore",
-                        text: "Vibrates as things get close. A soft tick shows where the path turns. Silence means straight ahead is open.")
+                        text: "Taps get faster as an obstacle gets closer. A steady tick comes from the open path.")
                 InfoRow(symbol: Mode.goTo.symbol, title: "Go to",
                         text: "Choose a saved place, like a door. Follow the sound until you arrive.")
+                InfoRow(symbol: "clock.fill", title: "Directions",
+                        text: "Given as clock positions. 12 o'clock is straight ahead, 3 o'clock is right, 6 o'clock is behind, 9 o'clock is left.")
             }
         case .mainScreen:
             VStack(spacing: 12) {
-                InfoRow(symbol: "questionmark.circle.fill", title: "1. How to use",
-                        text: "At the very top. Plays this guide again any time.")
+                InfoRow(symbol: "rectangle.split.3x1", title: "1. Small buttons at the top",
+                        text: "Pause stops all sound and vibration. Guide plays this setup again. Helper is for a sighted helper.")
                 InfoRow(symbol: "rectangle.fill", title: "2. Readout",
-                        text: "Big distance and direction. Tap it to hear it again.")
-                InfoRow(symbol: "eye.fill", title: "3. What's ahead?",
-                        text: "Says what's in front of you, like a person, a chair or a sign.")
-                InfoRow(symbol: "figure.walk", title: "4. Explore and Go to",
+                        text: "Large distance and direction. Tap it to hear it again.")
+                InfoRow(symbol: "figure.walk", title: "3. Explore and Go to",
                         text: "Your two modes, side by side.")
-                InfoRow(symbol: "pause.fill", title: "5. Pause and Helper",
-                        text: "Pause stops all sound and vibration. Helper is for a sighted helper.")
+                InfoRow(symbol: "eye.fill", title: "4. What's ahead?",
+                        text: "The largest button, along the bottom edge. Names the object, person or sign in front of you.")
             }
         case .none:
             EmptyView()
@@ -228,7 +229,7 @@ struct OnboardingStep {
             title: "Put on headphones",
             body: "Directional sound needs headphones with left and right sound, like AirPods. Spatial audio headphones work best. The phone speaker can't show direction.",
             tryIt: .sound,
-            spokenHint: "To test, choose Play sound on the left, Play sound ahead, and Play sound on the right. Then choose Next."
+            spokenHint: "To test, choose the four Play sound buttons: left, ahead, right and behind. The sound behind you is muffled. Then choose Next."
         ),
         OnboardingStep(
             symbol: "hand.tap.fill",
@@ -242,14 +243,14 @@ struct OnboardingStep {
             title: "Two modes",
             body: "Explore keeps you safe while you walk. Go to leads you to a saved place.",
             tryIt: .modes,
-            spokenHint: "Explore vibrates as things get close. When the open path turns, a soft tick comes from that side. Turn toward it. Silence means straight ahead is open. Go to leads you to a saved place, like a door. Follow the sound until you arrive. Choose Next to continue."
+            spokenHint: "Explore: taps get faster as an obstacle gets closer, and a steady tick comes from the open path. Walk toward the tick. Go to leads you to a saved place, like a door. Follow the sound until you arrive. Directions are clock positions. 12 o'clock is straight ahead, 3 o'clock is right, 6 o'clock is behind, 9 o'clock is left. Choose Next to continue."
         ),
         OnboardingStep(
             symbol: "rectangle.grid.1x2.fill",
             title: "The main screen",
-            body: "From top to bottom, the main screen has 5 parts.",
+            body: "From top to bottom, the main screen has 4 parts.",
             tryIt: .mainScreen,
-            spokenHint: "First, at the very top, How to use. It plays this guide again any time. Then a big readout with distance and direction. Tap it to hear it again. Then What's ahead, which names the object, person or sign in front of you. Then Explore and Go to, side by side. Last, at the bottom, Pause and Helper. A sighted helper uses Helper to save places for you. Choose Next to continue."
+            spokenHint: "First, at the top, three small buttons: Pause, Guide and Helper. Pause stops all sound and vibration. Guide plays this setup again. Helper is for a sighted helper who saves places for you. Second, a large readout with distance and direction. Tap it to hear it again. Third, Explore and Go to, side by side. Last, along the bottom edge, the largest button: What's ahead. Choose Next to continue."
         ),
         OnboardingStep(
             symbol: "camera.fill",

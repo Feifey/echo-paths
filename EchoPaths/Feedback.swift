@@ -125,9 +125,13 @@ final class SpatialAudio {
     private func play(_ buffer: AVAudioPCMBuffer, azimuth: Float, distance: Float, volume: Float) {
         startIfNeeded()
         player.volume = volume
-        // Small angles are hard to hear, so exaggerate them: 10° off sounds like about 18° off.
-        // Straight ahead stays straight ahead, so "turn until it's centered" still works.
-        let a = min(Float.pi / 2, abs(azimuth) * 1.8) * (azimuth < 0 ? -1 : 1)
+        // Small angles are hard to hear, so widen them: 10° off sounds like about 18° off.
+        // Larger angles are stretched less, so behind (180°) stays behind.
+        let mag = abs(azimuth)
+        let wide = mag < 0.5 ? mag * 1.8 : 0.9 + (min(mag, .pi) - 0.5) * (.pi - 0.9) / (.pi - 0.5)
+        let a = wide * (azimuth < 0 ? -1 : 1)
+        // Headphones blur front and back. Muffle sounds behind you so they're easy to tell apart.
+        player.occlusion = wide > .pi / 2 ? -14 * (wide - .pi / 2) / (.pi / 2) : 0
         let d = min(max(distance, 1), 6)
         // The listener faces -z, so "straight ahead" is (0, 0, -d).
         player.position = AVAudio3DPoint(x: sin(a) * d, y: 0, z: -cos(a) * d)

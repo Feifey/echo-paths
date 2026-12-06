@@ -179,13 +179,16 @@ private struct Unprojector {
     }
 }
 
+/// Directions as clock positions, the convention taught in orientation and mobility training:
+/// 12 o'clock is straight ahead, 3 o'clock is right, 6 o'clock is behind, 9 o'clock is left.
 enum Direction {
-    static func words(_ azimuth: Float) -> String {
-        let a = abs(azimuth)
-        let side = azimuth < 0 ? "left" : "right"
-        if a < 0.2 { return "straight ahead" }
-        if a < 0.7 { return "slightly \(side)" }
-        if a < 2.2 { return "to your \(side)" }
-        return "behind you"
+    static func clock(_ azimuth: Float) -> Int {
+        let hour = Int((azimuth / (.pi / 6)).rounded())
+        let wrapped = ((hour % 12) + 12) % 12
+        return wrapped == 0 ? 12 : wrapped
     }
+
+    static func words(_ azimuth: Float) -> String { "\(clock(azimuth)) o'clock" }
+
+    static func isBehind(_ azimuth: Float) -> Bool { [5, 6, 7].contains(clock(azimuth)) }
 }

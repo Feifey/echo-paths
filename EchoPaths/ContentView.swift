@@ -12,7 +12,7 @@ struct ContentView: View {
     @AppStorage("hasOnboarded") private var hasOnboarded = false
     /// Bump when the app changes enough that people should hear setup again.
     @AppStorage("setupVersion") private var setupVersion = 0
-    private static let currentSetupVersion = 3
+    private static let currentSetupVersion = 4
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -86,33 +86,38 @@ struct MainView: View {
         .sheet(isPresented: $showPlaces) { PlacesSheet(echo: echo) }
     }
 
+    /// Layout by how often each control is used while walking:
+    /// - top: small buttons (Pause, Guide, Helper), used rarely; Helper is for a sighted person
+    /// - middle: the readout, for people with some sight
+    /// - bottom: the two modes, then What's ahead? as the largest button along the bottom edge,
+    ///   where a thumb reaches it while holding the phone like a flashlight, and easy to find by touch
     private var content: some View {
         VStack(spacing: 12) {
-            HStack {
-                Spacer()
-                Button(action: onOpenSetup) {
-                    Label("How to use", systemImage: "questionmark.circle.fill")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .frame(minHeight: 48)
-                        .readableBackground(Capsule())
-                        .overlay(Capsule().stroke(.white.opacity(0.7), lineWidth: 1.5))
+            pairLayout {
+                SmallButton(title: echo.feedbackPaused ? "Resume" : "Pause",
+                            systemImage: echo.feedbackPaused ? "play.fill" : "pause.fill",
+                            selected: echo.feedbackPaused,
+                            hint: echo.feedbackPaused ? "Turns sound and vibration back on."
+                                                      : "Turns off all sound and vibration.",
+                            inputLabels: ["Pause", "Resume"]) {
+                    echo.togglePause()
                 }
-                .accessibilityHint("Replays the setup guide that explains each part of the app.")
-                .accessibilityInputLabels([Text("How to use"), Text("Help"), Text("Guide")])
+                SmallButton(title: "Guide", systemImage: "questionmark.circle.fill",
+                            hint: "Plays the setup guide again.",
+                            inputLabels: ["How to use", "Help", "Setup guide"]) {
+                    onOpenSetup()
+                }
+                SmallButton(title: "Helper", systemImage: "person.2.fill",
+                            hint: "For a sighted helper: save places and maps.",
+                            inputLabels: ["Helper tools"]) {
+                    onOpenHelper()
+                }
             }
 
             ReadoutCard(readout: echo.readout, mode: echo.mode, paused: echo.feedbackPaused) {
                 echo.repeatReadout()
             }
             .frame(minHeight: typeSize.isAccessibilitySize ? 320 : 0)
-
-            BigButton(title: "What's ahead?", systemImage: "eye.fill", prominent: true,
-                      hint: "Says what is in front of the camera and how far away it is.",
-                      inputLabels: ["What's ahead", "Ahead", "Describe"]) {
-                echo.describeAhead()
-            }
 
             pairLayout {
                 BigButton(title: "Explore", systemImage: Mode.explore.symbol,
@@ -128,23 +133,15 @@ struct MainView: View {
                 }
             }
 
-            pairLayout {
-                BigButton(title: echo.feedbackPaused ? "Resume" : "Pause",
-                          systemImage: echo.feedbackPaused ? "play.fill" : "pause.fill",
-                          selected: echo.feedbackPaused,
-                          hint: echo.feedbackPaused ? "Turns sound and vibration back on."
-                                                    : "Turns off all sound and vibration.",
-                          inputLabels: ["Pause", "Resume"]) {
-                    echo.togglePause()
-                }
-                BigButton(title: "Helper", systemImage: "person.2.fill",
-                          hint: "For a sighted helper: mark places, save the map and other tools.",
-                          inputLabels: ["Helper", "Helper tools"]) {
-                    onOpenHelper()
-                }
+            BigButton(title: "What's ahead?", systemImage: "eye.fill", prominent: true, large: true,
+                      hint: "Names the object, person or sign in front of the camera, with its distance.",
+                      inputLabels: ["What's ahead", "Ahead", "Describe"]) {
+                echo.describeAhead()
             }
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
     }
 }
 
@@ -647,13 +644,15 @@ struct BigButton: View {
     let systemImage: String
     var selected = false
     var prominent = false
+    /// The most-used action: taller, with bigger text.
+    var large = false
     var hint: String = ""
     var inputLabels: [String] = []
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            BigLabel(title: title, systemImage: systemImage, selected: selected, prominent: prominent)
+            BigLabel(title: title, systemImage: systemImage, selected: selected, prominent: prominent, large: large)
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel(title)
@@ -669,6 +668,7 @@ struct BigLabel: View {
     let systemImage: String
     let selected: Bool
     var prominent = false
+    var large = false
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -685,7 +685,7 @@ struct BigLabel: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, minHeight: 80)
+        .frame(maxWidth: .infinity, minHeight: large ? 130 : 80)
         // Selection shown by a checkmark too, not by color alone (WCAG 1.4.1).
         .overlay(alignment: .topTrailing) {
             if selected {
@@ -707,14 +707,46 @@ struct BigLabel: View {
 
     private var icon: some View {
         Image(systemName: systemImage)
-            .font(.title2.weight(.bold))
+            .font(large ? .largeTitle.weight(.bold) : .title2.weight(.bold))
             .accessibilityHidden(true)
     }
 
     private var titleText: some View {
         Text(title)
-            .font(.title3.weight(.bold))
+            .font(large ? .title.weight(.heavy) : .title3.weight(.bold))
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Compact buttons for rarely used controls: still 48 pt tall, above Apple's 44 pt minimum.
+struct SmallButton: View {
+    let title: String
+    let systemImage: String
+    var selected = false
+    var hint: String = ""
+    var inputLabels: [String] = []
+    let action: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.headline.weight(.bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .foregroundStyle(selected ? .black : .white)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(selected ? Color.yellow : Color.black.opacity(contrast == .increased ? 1 : 0.8),
+                            in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(contrast == .increased ? 1 : 0.7), lineWidth: 1.5))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(title)
+        .accessibilityHint(hint)
+        .accessibilityInputLabels(([title] + inputLabels).map { Text($0) })
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

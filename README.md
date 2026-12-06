@@ -22,13 +22,14 @@ The camera only turns on after **Start**. Replay setup any time with **How to us
 
 ## Main screen
 
-The screen is built for low vision: the live camera behind dark, see-through cards so the text stays readable (with Increase Contrast or Reduce Transparency on, the background turns solid black), one large readout, and five big buttons. From top to bottom:
+Black background behind the live camera, one large readout, and buttons placed by how often they're used. From top to bottom:
 
-1. **How to use.** Plays the setup guide again.
-2. **Readout.** Very large text, such as "Clear", "2.1 m" or "Arrived", with an arrow pointing the way. Tap it to hear it again.
-3. **What's ahead?** Says at most two things, shortest first: the object in the middle of the view (curtain, chair, door, stairs…), the nearest person, or sign text, with rough distances ("Chair, 2 meters", "Person, within reach, slightly left"). It uses Apple's on-device Vision models with LiDAR for distance; nothing leaves the phone. When unsure it says "maybe". A two-finger double-tap does the same with VoiceOver on.
-4. **Explore | Go to…** The two modes. The selected one is yellow with a checkmark.
-5. **Pause | Helper.** Pause stops all sound, vibration and speech. Helper opens the screen for a sighted helper.
+1. **Pause · Guide · Helper.** Small buttons (48 pt tall) for rare actions. Pause stops all sound, vibration and speech. Guide plays setup again. Helper is for a sighted helper.
+2. **Readout.** Very large text, such as "Clear", "1.4 m" or "Arrived", with an arrow toward the path or place. Tap it to hear it again.
+3. **Explore | Go to…** The two modes. The selected one is yellow with a checkmark.
+4. **What's ahead?** The largest button (130 pt), along the bottom edge, where the thumb reaches it while holding the phone like a flashlight. Says at most two things: the object in the middle of the view and the nearest person, with rough distances ("Chair, 2 meters", "Person, within reach, 1 o'clock"). Sign text follows as a second sentence. Recognition runs in the background once a second, so the answer starts immediately.
+
+Directions are clock positions, the convention taught in orientation and mobility training: 12 o'clock is straight ahead, 3 o'clock right, 6 o'clock behind, 9 o'clock left.
 
 ## Hands-free shortcuts
 
@@ -44,8 +45,8 @@ Each shortcut brings Echo Paths to the front, because the camera only works whil
 
 | Mode | What it does |
 |---|---|
-| **Explore** | The default. The phone taps faster as something in your 60 cm walking corridor gets closer, from 2 m in. **Path sound:** when something is within 1.5 m and the open path bends, a soft tick comes from the path's direction (the smallest turn whose own walking corridor has at least 1.2 m free). Turn toward it; one centered tick means you've lined up, and silence means straight ahead is open. Ticks only play while you're walking or turning. **Blocked** is spoken once, only within 0.5 m with nowhere open, and not while you're standing still or pointing the phone down (sitting down, reaching for a chair). The floor is found with ARKit, so it isn't mistaken for an obstacle. |
-| **Go to** | Pick a saved place. A sound comes from its direction and a soft tap means you're facing it. The distance is spoken every 8 s, obstacles still tap, and it says "Arrived" and switches back to Explore. |
+| **Explore** | The default. The phone taps faster as an obstacle in your 60 cm walking corridor gets closer, from 2 m. **Path sound:** a steady soft tick every 0.8 s from the direction of the open path, also when it's straight ahead. When an obstacle is within 1.5 m, the path moves to the smallest open turn (at least 1.2 m free). The tick pauses while the phone points steeply down (sitting down, reaching). **Blocked** is spoken once, only within 0.5 m with no open path, and not while you're standing still or pointing the phone down. |
+| **Go to** | Pick a saved place. It says the distance and clock direction, then a sound comes from the place, including from behind you (muffled, and "Door is behind you. Turn around." is said once). A soft tap means you're facing it. The distance is spoken every 8 s, obstacles within 0.9 m still tap, and at 0.8 m it says "Arrived at Door" and switches back to Explore. To stop earlier, choose Explore, or Go to… → Stop. |
 
 The sounds are short clicks with overtones, which ears can place much better than pure tones, and small angles are exaggerated so "slightly left" is easy to hear. Without headphones (or with Mono Audio on), Echo Paths says the direction out loud instead, such as "slightly left", and announces when headphones connect or disconnect.
 

@@ -21,7 +21,7 @@ enum Mode: String, CaseIterable, Identifiable {
 
     var hint: String {
         switch self {
-        case .explore: return "Vibrates as things in front of you get closer. A soft tick shows where the path turns."
+        case .explore: return "Taps get faster as an obstacle gets closer. A steady tick comes from the open path."
         case .goTo: return "Choose a saved place, then follow the sound to it."
         }
     }
@@ -99,16 +99,22 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     private let work = DispatchQueue(label: "echo.depth", qos: .userInitiated)
     private let vision = DispatchQueue(label: "echo.vision", qos: .userInitiated)
     private var recognizing = false
+    /// "What's ahead?" answers from a recognition made in the last second, so the answer is instant.
+    private var prefetched: (rec: Recognition, time: CFTimeInterval, forward: SIMD3<Float>)?
+    private var prefetching = false
+    private var nextPrefetch: CFTimeInterval = 0
+    private var describing = false
     /// Lowest surface seen so far (world y): the floor, once it's been in view.
     private var observedFloor: Float?
     /// Explore: where the open path goes. A bend is stored as a world direction so it doesn't jump as you turn.
     private enum Path { case straight, bend(SIMD3<Float>), none }
     private var path: Path = .straight
     private var pathChosenAt: CFTimeInterval = 0
-    private var wasOffPath = false
     /// Explore: "Blocked" is said once per time you get stuck, not over and over.
     private var blockedSince: CFTimeInterval?
     private var saidBlocked = false
+    /// Go to: "behind you" is said once until you've turned toward the place.
+    private var saidBehind = false
     /// Recent positions and facing, to tell walking or turning apart from standing still.
     private var motion: [(t: CFTimeInterval, position: SIMD3<Float>, forward: SIMD3<Float>)] = []
     /// Explore: keep suggesting the same side for a few seconds instead of flipping left and right.
@@ -170,7 +176,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        voice.say("Echo Paths is ready. Explore mode. Walk slowly while it scans the room.")
+        voice.say("Echo Paths is on. Explore mode. Walk slowly for 5 seconds while the phone scans the room.")
     }
 
     private func makeConfig(map: ARWorldMap? = nil) -> ARWorldTrackingConfiguration {
@@ -198,8 +204,8 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         headphonesConnected = connected
         lastSpokenDirection = ""
         guard timer != nil, !paused else { return }
-        voice.say(connected ? "Headphones connected. Directions will come from the sound."
-                            : "Headphones disconnected. I'll say directions out loud.")
+        voice.say(connected ? "Headphones connected. Sounds now come from the direction to go."
+                            : "Headphones disconnected. Directions will be spoken.")
     }
 
     // MARK: - Modes
@@ -211,7 +217,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         lastSpokenDirection = ""
         nextSpeech = CACurrentMediaTime() + 3
         guard announce, m == .explore else { return }
-        voice.say("Explore. The phone vibrates as things get closer. A soft tick shows where the path turns. Silence means straight ahead is open.")
+        voice.say("Explore. Taps get faster as an obstacle gets closer. A steady tick comes from the open path. Walk toward the tick.")
     }
 
     func guide(to p: SavedPoint) {
@@ -220,8 +226,14 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         nextPing = 0
         lastSpokenDirection = ""
         nextSpeech = CACurrentMediaTime() + 6
-        let how = needsSpokenDirections ? "I'll say the direction as you turn." : "Follow the sound."
-        voice.say("Going to \(p.name). \(how) A soft tap means you're facing it.")
+        saidBehind = false
+        var whereText = ""
+        if let f = arView.session.currentFrame {
+            let rel = Pose(f.camera.transform).relative(p.position)
+            whereText = ", \(max(1, Int(rel.distance.rounded()))) meters, \(Direction.words(rel.azimuth))"
+        }
+        let how = needsSpokenDirections ? "Directions will be spoken as you turn." : "Turn toward the sound."
+        voice.say("Going to \(p.name)\(whereText). \(how) A soft tap means you're facing it.")
     }
 
     func togglePause() {
@@ -232,7 +244,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             voice.say("Paused. Sound and vibration are off.")
         } else {
             nextPing = 0
-            voice.say("Resumed.")
+            voice.say("Sound and vibration are on.")
         }
     }
 
@@ -245,6 +257,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         guard !paused, let frame = arView.session.currentFrame else { return }
         let now = CACurrentMediaTime()
         if helperOpen { helperTick(now); return }
+        prefetchRecognition(now, frame)
         guard !feedbackPaused else { return }
         guard case .normal = frame.camera.trackingState else {
             setReadout(.scanning(status))
@@ -261,9 +274,8 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Explore = haptic cane + path sound.
     /// - Taps speed up as something in your 60 cm walking corridor gets closer, from 2 m.
-    /// - Path sound: when the open path bends away from straight ahead (something within 1.5 m),
-    ///   a soft tick comes from the path's direction. Silence means straight ahead is open, and one
-    ///   centered tick says you've lined up again. Only while you're walking or turning.
+    /// - Path sound: a steady tick every 0.8 s from the open path's direction. When something is within
+    ///   1.5 m, the path bends toward the smallest open turn; otherwise it's straight ahead.
     /// - "Blocked" is spoken once, only within 0.5 m with no open path, and not while you're standing
     ///   still or looking down (sitting down, reaching for a chair). The taps still warn you.
     private func exploreTick(_ now: CFTimeInterval, _ pose: Pose, lookingDown: Bool) {
@@ -278,45 +290,44 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             if r.ahead < 0.5 {
                 if blockedSince == nil { blockedSince = now }
                 setReadout(Readout(symbol: "hand.raised.fill", arrow: nil, headline: "Blocked",
-                                   detail: "Turn slowly to find a way"))
+                                   detail: "No open path. Turn slowly."))
                 if !saidBlocked, now - blockedSince! >= 1.0, active, !lookingDown {
-                    voice.say("Blocked. Turn slowly.", interrupt: false)
+                    voice.say("Blocked. Turn slowly to find a path.", interrupt: false)
                     saidBlocked = true
                 }
             } else {
                 setReadout(Readout(symbol: "exclamationmark.triangle.fill", arrow: nil, headline: distance,
-                                   detail: "No open path yet. Turn slowly."))
+                                   detail: "No open path. Turn slowly."))
             }
             return
         }
         if r.ahead >= 0.8 { blockedSince = nil; saidBlocked = false }   // backed off or turned: a new episode
 
-        // The path bends: tick from its direction.
-        if let az = pathAzimuth, abs(az) >= 0.1 {
-            wasOffPath = true
+        // A steady tick from the open path's direction, every 0.8 s, also when it's straight ahead.
+        // Paused while the phone points down (sitting down, reaching for something).
+        let az = pathAzimuth ?? 0
+        if !lookingDown, now >= nextPing {
+            audio.tick(azimuth: az)
+            nextPing = now + 0.8
+        }
+
+        // The path bends.
+        if abs(az) >= 0.1 {
             let words = Direction.words(az)
             setReadout(Readout(symbol: "arrow.up", arrow: quantized(az), headline: distance,
-                               detail: "Path: \(words)"))
-            speakDirectionIfNeeded("Path \(words)", now)
-            if active, !lookingDown, now >= nextPing {
-                audio.tick(azimuth: az)
-                nextPing = now + (r.ahead < 1 ? 0.5 : 0.9)
-            }
+                               detail: "Path at \(words)"))
+            speakDirectionIfNeeded("Path at \(words)", now)
             return
         }
 
         // Straight ahead is the path.
-        if wasOffPath {
-            wasOffPath = false
-            lastSpokenDirection = ""
-            if active, !lookingDown { audio.tick(azimuth: 0) }   // "lined up"
-        }
+        lastSpokenDirection = ""
         if r.ahead >= 2.0 {
             setReadout(Readout(symbol: "checkmark.circle.fill", arrow: nil, headline: "Clear",
-                               detail: "Nothing within 2 m ahead"))
+                               detail: "No obstacle within 2 m"))
         } else {
             setReadout(Readout(symbol: "exclamationmark.triangle.fill", arrow: nil, headline: distance,
-                               detail: "Obstacle ahead"))
+                               detail: "Obstacle in your path"))
         }
     }
 
@@ -386,7 +397,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     private func guideTick(_ now: CFTimeInterval, _ pose: Pose) {
         guard let target else {
             setReadout(Readout(symbol: "mappin.slash", arrow: nil, headline: "No place chosen",
-                               detail: "Choose Go to, then pick a place."))
+                               detail: "Choose Go to, then a place."))
             return
         }
         let rel = pose.relative(target.position)
@@ -394,7 +405,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         if rel.distance < 0.8 {
             setReadout(Readout(symbol: "checkmark.seal.fill", arrow: nil, headline: "Arrived",
                                detail: "You're at \(target.name)."))
-            voice.say("You've arrived at \(target.name).")
+            voice.say("Arrived at \(target.name).")
             haptics.success()
             select(.explore, announce: false)
             return
@@ -402,6 +413,15 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
         let words = Direction.words(rel.azimuth)
         let facing = abs(rel.azimuth) < 0.2
+        // Headphone sound behind you is easy to confuse with in front, so say it once.
+        if Direction.isBehind(rel.azimuth) {
+            if !saidBehind {
+                voice.say("\(target.name) is behind you. Turn around.", interrupt: false)
+                saidBehind = true
+            }
+        } else if abs(rel.azimuth) < 1.5 {
+            saidBehind = false
+        }
         setReadout(Readout(symbol: "arrow.up", arrow: quantized(rel.azimuth),
                            headline: String(format: "%.1f m", rel.distance),
                            detail: "\(target.name) · \(words)"))
@@ -490,30 +510,55 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: - Actions
 
-    /// Says what's ahead: people (with distance and direction), the object in the middle of the view,
-    /// and any sign text. Uses Apple's on-device Vision models; distances come from LiDAR.
-    /// The LiDAR mesh label is only used for walls and floors, where it's reliable.
+    /// Says what's ahead: the object in the middle of the view and the nearest person, then any sign text.
+    /// Uses Apple's on-device Vision models; distances come from LiDAR.
+    /// Answers right away from the background recognition when it's recent and you haven't turned;
+    /// sign text takes longer, so it follows as a second sentence.
     func describeAhead() {
         guard let frame = arView.session.currentFrame else {
-            voice.say("The camera isn't ready yet. Walk slowly so it can scan.")
+            voice.say("The camera is starting. Walk slowly for a few seconds.")
             return
         }
-        guard !recognizing else { return }
-        recognizing = true
+        guard !describing else { return }
+        describing = true
         haptics.tap(intensity: 0.4, sharpness: 0.6)   // "looking"
+        let now = CACurrentMediaTime()
         let pose = Pose(frame.camera.transform)
         let center = reading?.centerPoint
         let meshes = frame.anchors.compactMap { $0 as? ARMeshAnchor }
         let orientation = currentImageOrientation
+        let recent = prefetched.flatMap { p in
+            now - p.time < 1.5 && simd_dot(p.forward, pose.forward) > cos(0.2) ? p.rec : nil
+        }
 
         vision.async { [weak self] in
-            let rec = Recognizer.run(frame, orientation: orientation, readText: true)
-            let meshLabel = center.flatMap { MeshLabel.classify(point: $0, anchors: meshes).spoken }
+            let rec = recent ?? Recognizer.run(frame, orientation: orientation, readText: false)
+            let meshLabel = rec.object == nil
+                ? center.flatMap { MeshLabel.classify(point: $0, anchors: meshes).spoken } : nil
             let sentence = Self.describe(rec, meshLabel: meshLabel,
                                          centerDistance: center.map { simd_distance($0, pose.position) })
+            DispatchQueue.main.async { self?.voice.say(sentence) }
+
+            let sign = Recognizer.run(frame, orientation: orientation, objects: false, readText: true).text
             DispatchQueue.main.async {
-                self?.recognizing = false
-                self?.voice.say(sentence)
+                self?.describing = false
+                if let sign { self?.voice.say("Sign: \(sign).", interrupt: false) }
+            }
+        }
+    }
+
+    /// Recognize people and objects about once a second in the background (not text: it's slower).
+    private func prefetchRecognition(_ now: CFTimeInterval, _ frame: ARFrame) {
+        guard now >= nextPrefetch, !prefetching, !describing, !paused else { return }
+        nextPrefetch = now + 1.0
+        prefetching = true
+        let forward = Pose(frame.camera.transform).forward
+        let orientation = currentImageOrientation
+        vision.async { [weak self] in
+            let rec = Recognizer.run(frame, orientation: orientation, readText: false)
+            DispatchQueue.main.async {
+                self?.prefetched = (rec, now, forward)
+                self?.prefetching = false
             }
         }
     }
@@ -541,7 +586,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         if let text = rec.text { parts.append("Sign: \(text)") }
 
         let said = parts.prefix(2)
-        return said.isEmpty ? "Not sure. Try a little closer." : said.joined(separator: ". ") + "."
+        return said.isEmpty ? "Nothing recognized. Move closer and try again." : said.joined(separator: ". ") + "."
     }
 
     /// 0.6 → "within reach", 1.4 → "1 meter", 2.6 → "3 meters".
@@ -577,7 +622,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     func savePoint(named name: String, standingHere: Bool) {
         guard let pos = standingHere ? pendingStanding : (pendingPointed ?? pendingStanding) else {
-            voice.say("Couldn't place that. Aim at a surface and try again.")
+            voice.say("Couldn't save the place. Aim the cross at a surface and try again.")
             return
         }
         var t = matrix_identity_float4x4
@@ -737,7 +782,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             if wasRelocalizing {
                 wasRelocalizing = false
                 haptics.success()
-                voice.say("Found \(currentMapName ?? "the saved map"). Your places are back.")
+                voice.say("Map \(currentMapName ?? "") found. Its places are back.")
             }
         case .notAvailable:
             status = "Camera tracking isn't available"

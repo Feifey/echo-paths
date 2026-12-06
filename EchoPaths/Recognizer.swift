@@ -39,8 +39,9 @@ enum Recognizer {
         "dog": "Dog", "cat": "Cat",
     ]
 
-    /// Must be called with a frame whose depth is available. Runs in about half a second.
-    static func run(_ frame: ARFrame, orientation: CGImagePropertyOrientation, readText: Bool) -> Recognition {
+    /// People and objects take about 0.1–0.2 s; reading text takes longer, so it can run on its own.
+    static func run(_ frame: ARFrame, orientation: CGImagePropertyOrientation,
+                    objects: Bool = true, readText: Bool) -> Recognition {
         let handler = VNImageRequestHandler(cvPixelBuffer: frame.capturedImage, orientation: orientation)
 
         let humans = VNDetectHumanRectanglesRequest()
@@ -56,7 +57,9 @@ enum Recognizer {
         text.minimumTextHeight = 0.03
         text.regionOfInterest = CGRect(x: 0.1, y: 0.15, width: 0.8, height: 0.7)
 
-        try? handler.perform(readText ? [humans, classify, text] : [humans, classify])
+        var requests: [VNRequest] = objects ? [humans, classify] : []
+        if readText { requests.append(text) }
+        try? handler.perform(requests)
 
         var result = Recognition()
         let pose = Pose(frame.camera.transform)
