@@ -30,27 +30,30 @@ struct Pose {
 struct DepthReading {
     /// Distance (m) to the nearest obstacle in a body-wide corridor straight ahead. `DepthScan.maxRange` when clear.
     var ahead: Float
-    /// Free distance (m) in each direction, left to right.
+    /// Free distance (m) along a body-wide corridor in each candidate heading, left to right.
+    /// Uses the same test as `ahead`, so a heading that looks open is still open after you turn to it.
     var bins: [Float]
     var binAzimuths: [Float]
     /// The world point at the center of the screen, if the sensor sees one.
     var centerPoint: SIMD3<Float>?
+    /// The lowest surface seen in this frame (world y), when it's low enough to be the floor.
+    var lowestSurface: Float?
 }
 
 enum DepthScan {
-    static let binCount = 5
-    static let halfFOV: Float = 0.45            // about ±26°, the camera's width in portrait
     static let maxRange: Float = 5              // LiDAR is reliable to about 5 m
     static let corridorHalfWidth: Float = 0.3   // a 60 cm wide walking corridor
-    /// Ignore points lower than this below the phone (the floor) or higher above it (the ceiling).
-    static let floorCutoff: Float = -1.1
+    /// Headings to test, in radians from straight ahead. Kept inside the camera's view (about ±0.43 rad in portrait).
+    static let headings: [Float] = [-0.3, -0.2, -0.1, 0, 0.1, 0.2, 0.3]
+    /// Ignore anything this close above the floor (rugs, door thresholds, cables).
+    static let floorClearance: Float = 0.12
+    /// Ignore anything higher than this above the phone (ceiling, lights).
     static let ceilingCutoff: Float = 0.5
+    /// Used until the floor has been seen: the phone at chest height.
+    static let assumedPhoneHeight: Float = 1.3
 
-    static let binAzimuths: [Float] = (0..<binCount).map { i in
-        -halfFOV + (Float(i) + 0.5) * 2 * halfFOV / Float(binCount)
-    }
-
-    static func analyze(_ frame: ARFrame) -> DepthReading? {
+    /// - Parameter floorY: the floor's world height if known (from ARKit planes or earlier frames).
+    static func analyze(_ frame: ARFrame, floorY: Float?) -> DepthReading? {
         guard let depthData = frame.smoothedSceneDepth ?? frame.sceneDepth else { return nil }
 
         let depthMap = depthData.depthMap
@@ -71,25 +74,14 @@ enum DepthScan {
         }
         defer { if let confMap { CVPixelBufferUnlockBaseAddress(confMap, .readOnly) } }
 
-        let camera = frame.camera
-        let K = camera.intrinsics
-        let sx = Float(camera.imageResolution.width) / Float(w)
-        let sy = Float(camera.imageResolution.height) / Float(h)
-        let fx = K[0][0], fy = K[1][1], cx = K[2][0], cy = K[2][1]
-        let T = camera.transform
-        let pose = Pose(T)
+        let unproject = Unprojector(frame: frame, depthWidth: w, depthHeight: h)
+        let pose = Pose(frame.camera.transform)
+        let phoneY = pose.position.y
+        let floor = floorY ?? (phoneY - assumedPhoneHeight)
+        let cosines = headings.map { cos($0) }, sines = headings.map { sin($0) }
 
-        func worldPoint(u: Int, v: Int, depth d: Float) -> SIMD3<Float> {
-            let px = (Float(u) + 0.5) * sx
-            let py = (Float(v) + 0.5) * sy
-            // Camera space: x right, y up, looking down -z. Image y grows downward.
-            let local = SIMD4<Float>((px - cx) / fx * d, -(py - cy) / fy * d, -d, 1)
-            let wp = T * local
-            return SIMD3(wp.x, wp.y, wp.z)
-        }
-
-        var binSamples = Array(repeating: [Float](), count: binCount)
-        var corridor: [Float] = []
+        var corridors = Array(repeating: [Float](), count: headings.count)
+        var lowHeights: [Float] = []
         let step = 3
 
         for v in stride(from: 0, to: h, by: step) {
@@ -100,38 +92,60 @@ enum DepthScan {
                 let d = row[u]
                 guard d.isFinite, d > 0.15, d < maxRange else { continue }
 
-                let rel = pose.relative(worldPoint(u: u, v: v, depth: d))
-                guard rel.height > floorCutoff, rel.height < ceilingCutoff, rel.ahead > 0 else { continue }
+                let p = unproject.world(u: u, v: v, depth: d)
+                if p.y < phoneY - 0.6 { lowHeights.append(p.y) }
+                // Floor and ceiling aren't obstacles.
+                guard p.y > floor + floorClearance, p.y < phoneY + ceilingCutoff else { continue }
 
-                if abs(rel.lateral) < corridorHalfWidth { corridor.append(rel.ahead) }
-                if abs(rel.azimuth) < halfFOV {
-                    let i = min(binCount - 1, Int((rel.azimuth + halfFOV) / (2 * halfFOV) * Float(binCount)))
-                    binSamples[i].append(rel.distance)
+                let rel = pose.relative(p)
+                guard rel.ahead > 0 else { continue }
+                for k in headings.indices {
+                    // Rotate into the corridor's frame: a = distance along it, l = sideways from its center.
+                    let a = rel.ahead * cosines[k] + rel.lateral * sines[k]
+                    let l = -rel.ahead * sines[k] + rel.lateral * cosines[k]
+                    if a > 0.05, abs(l) < corridorHalfWidth { corridors[k].append(a) }
                 }
             }
         }
 
-        // Median depth of a small patch at the center of the screen.
-        var centerDepths: [Float] = []
-        for v in max(0, h / 2 - 2)...min(h - 1, h / 2 + 2) {
-            let row = (depthBase + v * depthRowBytes).assumingMemoryBound(to: Float32.self)
-            for u in max(0, w / 2 - 2)...min(w - 1, w / 2 + 2) {
-                let d = row[u]
-                if d.isFinite, d > 0.1 { centerDepths.append(d) }
-            }
-        }
-        var center: SIMD3<Float>?
-        if !centerDepths.isEmpty {
-            let sorted = centerDepths.sorted()
-            center = worldPoint(u: w / 2, v: h / 2, depth: sorted[sorted.count / 2])
+        var lowest: Float?
+        if lowHeights.count >= 40 {
+            let s = lowHeights.sorted()
+            lowest = s[Int(Float(s.count) * 0.03)]
         }
 
+        let clearances = corridors.map { nearest($0) ?? maxRange }
+        let centerIndex = headings.firstIndex(of: 0)!
         return DepthReading(
-            ahead: nearest(corridor) ?? maxRange,
-            bins: binSamples.map { nearest($0) ?? maxRange },
-            binAzimuths: binAzimuths,
-            centerPoint: center
+            ahead: clearances[centerIndex],
+            bins: clearances,
+            binAzimuths: headings,
+            centerPoint: worldPoint(frame, rawX: 0.5, rawY: 0.5),
+            lowestSurface: lowest
         )
+    }
+
+    /// The world point seen at a spot in the camera image (0...1, in the sensor's own landscape orientation),
+    /// using the median depth of a small patch so one noisy pixel doesn't matter.
+    static func worldPoint(_ frame: ARFrame, rawX: CGFloat, rawY: CGFloat) -> SIMD3<Float>? {
+        guard let depthMap = (frame.smoothedSceneDepth ?? frame.sceneDepth)?.depthMap else { return nil }
+        CVPixelBufferLockBaseAddress(depthMap, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(depthMap, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(depthMap) else { return nil }
+        let w = CVPixelBufferGetWidth(depthMap), h = CVPixelBufferGetHeight(depthMap)
+        let rowBytes = CVPixelBufferGetBytesPerRow(depthMap)
+        let cu = min(w - 1, max(0, Int(rawX * CGFloat(w)))), cv = min(h - 1, max(0, Int(rawY * CGFloat(h))))
+
+        var depths: [Float] = []
+        for v in max(0, cv - 2)...min(h - 1, cv + 2) {
+            let row = (base + v * rowBytes).assumingMemoryBound(to: Float32.self)
+            for u in max(0, cu - 2)...min(w - 1, cu + 2) where row[u].isFinite && row[u] > 0.1 {
+                depths.append(row[u])
+            }
+        }
+        guard !depths.isEmpty else { return nil }
+        let d = depths.sorted()[depths.count / 2]
+        return Unprojector(frame: frame, depthWidth: w, depthHeight: h).world(u: cu, v: cv, depth: d)
     }
 
     /// A robust "nearest" value: the 5th percentile, so single noisy pixels don't trigger alerts.
@@ -139,6 +153,29 @@ enum DepthScan {
         guard values.count >= 6 else { return nil }
         let s = values.sorted()
         return s[min(s.count - 1, Int(Float(s.count) * 0.05))]
+    }
+}
+
+/// Turns a depth-map pixel plus its depth into a world point, using the camera intrinsics.
+private struct Unprojector {
+    let fx, fy, cx, cy, sx, sy: Float
+    let T: simd_float4x4
+
+    init(frame: ARFrame, depthWidth w: Int, depthHeight h: Int) {
+        let camera = frame.camera
+        let K = camera.intrinsics
+        sx = Float(camera.imageResolution.width) / Float(w)
+        sy = Float(camera.imageResolution.height) / Float(h)
+        fx = K[0][0]; fy = K[1][1]; cx = K[2][0]; cy = K[2][1]
+        T = camera.transform
+    }
+
+    func world(u: Int, v: Int, depth d: Float) -> SIMD3<Float> {
+        let px = (Float(u) + 0.5) * sx
+        let py = (Float(v) + 0.5) * sy
+        // Camera space: x right, y up, looking down -z. Image y grows downward.
+        let wp = T * SIMD4<Float>((px - cx) / fx * d, -(py - cy) / fy * d, -d, 1)
+        return SIMD3(wp.x, wp.y, wp.z)
     }
 }
 

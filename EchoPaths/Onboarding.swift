@@ -134,13 +134,15 @@ struct OnboardingView: View {
             }
         case .mainScreen:
             VStack(spacing: 12) {
-                InfoRow(symbol: "rectangle.fill", title: "1. Readout",
+                InfoRow(symbol: "questionmark.circle.fill", title: "1. How to use",
+                        text: "At the very top. Plays this guide again any time.")
+                InfoRow(symbol: "rectangle.fill", title: "2. Readout",
                         text: "Big distance and direction. Tap it to hear it again.")
-                InfoRow(symbol: "eye.fill", title: "2. What's ahead?",
-                        text: "Says what's in front of you, like a door or a wall.")
-                InfoRow(symbol: "figure.walk", title: "3. Explore and Go to",
+                InfoRow(symbol: "eye.fill", title: "3. What's ahead?",
+                        text: "Says what's in front of you, like a person, a chair or a sign.")
+                InfoRow(symbol: "figure.walk", title: "4. Explore and Go to",
                         text: "Your two modes, side by side.")
-                InfoRow(symbol: "pause.fill", title: "4. Pause and Helper",
+                InfoRow(symbol: "pause.fill", title: "5. Pause and Helper",
                         text: "Pause stops all sound and vibration. Helper is for a sighted helper.")
             }
         case .none:
@@ -245,9 +247,9 @@ struct OnboardingStep {
         OnboardingStep(
             symbol: "rectangle.grid.1x2.fill",
             title: "The main screen",
-            body: "From top to bottom, the main screen has 4 parts.",
+            body: "From top to bottom, the main screen has 5 parts.",
             tryIt: .mainScreen,
-            spokenHint: "First, a big readout with distance and direction. Tap it to hear it again. Second, What's ahead. Third, Explore and Go to, side by side. Last, at the bottom, Pause and Helper. A sighted helper uses Helper to save places for you. Choose Next to continue."
+            spokenHint: "First, at the very top, How to use. It plays this guide again any time. Then a big readout with distance and direction. Tap it to hear it again. Then What's ahead, which names people, objects and signs in front of you. Then Explore and Go to, side by side. Last, at the bottom, Pause and Helper. A sighted helper uses Helper to save places for you. Choose Next to continue."
         ),
         OnboardingStep(
             symbol: "camera.fill",

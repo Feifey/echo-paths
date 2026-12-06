@@ -80,6 +80,17 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     private let audio = SpatialAudio()
     private let voice = Voice()
     private let work = DispatchQueue(label: "echo.depth", qos: .userInitiated)
+    private let vision = DispatchQueue(label: "echo.vision", qos: .userInitiated)
+    private var recognizing = false
+    /// Lowest surface seen so far (world y): the floor, once it's been in view.
+    private var observedFloor: Float?
+    /// Explore: when the obstacle ahead first came within 1 m (ignores a single noisy frame).
+    private var closeSince: CFTimeInterval?
+    /// Explore: the way around we suggested, as a world direction, so it doesn't jump around as you turn.
+    private var wayDirection: SIMD3<Float>?
+    /// Explore: keep suggesting the same side for a few seconds instead of flipping left and right.
+    private var preferredSide: Float = 0
+    private var preferredSideUntil: CFTimeInterval = 0
 
     private var reading: DepthReading?
     private var analyzing = false
@@ -215,39 +226,54 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             return
         }
         switch mode {
-        case .explore: exploreTick(now)
+        case .explore: exploreTick(now, Pose(frame.camera.transform))
         case .goTo: guideTick(now, Pose(frame.camera.transform))
         }
     }
 
     /// Explore = haptic cane + "way around" sound.
-    /// Taps speed up as the obstacle straight ahead gets closer (from 3 m).
-    /// Within 1.5 m, a sound plays from the most open side.
-    private func exploreTick(_ now: CFTimeInterval) {
+    /// Taps speed up as the obstacle in your walking corridor gets closer (from 2.5 m).
+    /// Only when it's within 1 m does it suggest a way around: the smallest turn
+    /// whose own walking corridor is open, played as a sound from that direction.
+    private func exploreTick(_ now: CFTimeInterval, _ pose: Pose) {
         guard let r = reading else { setReadout(.scanning("Measuring the space")); return }
-        obstacleTaps(now, ahead: r.ahead, range: 3)
+        obstacleTaps(now, ahead: r.ahead, range: 2.5)
 
-        guard r.ahead < 3 else {
+        guard r.ahead < 2.5 else {
+            resetWayAround()
             setReadout(Readout(symbol: "checkmark.circle.fill", arrow: nil, headline: "Clear",
-                               detail: "Nothing within 3 m ahead"))
-            lastSpokenDirection = ""
+                               detail: "Nothing within 2.5 m ahead"))
             return
         }
         let distance = String(format: "%.1f m", r.ahead)
-        guard r.ahead < 1.5 else {
+        guard r.ahead < 1.0 else {
+            // Still room to walk: no need to turn yet. The taps say how close it is.
+            resetWayAround()
             setReadout(Readout(symbol: "exclamationmark.triangle.fill", arrow: nil, headline: distance,
                                detail: "Obstacle ahead"))
             return
         }
 
-        // Close: find the side with clearly more room than straight ahead.
-        var best: Int?
-        var bestScore = -Float.infinity
-        for i in r.bins.indices where abs(r.binAzimuths[i]) >= 0.15 && r.bins[i] > r.ahead + 0.5 {
-            let score = r.bins[i] - 0.4 * abs(r.binAzimuths[i])
-            if score > bestScore { bestScore = score; best = i }
+        // Within 1 m. Wait a moment so one noisy frame doesn't send you turning.
+        if closeSince == nil { closeSince = now }
+        guard now - closeSince! >= 0.4 else {
+            setReadout(Readout(symbol: "exclamationmark.triangle.fill", arrow: nil, headline: distance,
+                               detail: "Slow down"))
+            return
         }
-        guard let i = best, r.bins[i] >= 1 else {
+
+        // Keep the way we already suggested while it's still open.
+        if let d = wayDirection {
+            let az = azimuth(of: d, from: pose)
+            if let c = clearance(r, at: az), c < 0.8 { wayDirection = nil }
+        }
+        if wayDirection == nil, let az = chooseWayAround(r, now) {
+            wayDirection = simd_normalize(pose.forward * cos(az) + pose.right * sin(az))
+            preferredSide = az < 0 ? -1 : 1
+            preferredSideUntil = now + 4
+        }
+
+        guard let d = wayDirection else {
             setReadout(Readout(symbol: "hand.raised.fill", arrow: nil, headline: "Blocked",
                                detail: "Turn slowly to find a way"))
             if now >= nextSpeech {
@@ -256,15 +282,45 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             }
             return
         }
-        let azimuth = r.binAzimuths[i]
-        let words = Direction.words(azimuth)
-        setReadout(Readout(symbol: "arrow.up", arrow: quantized(azimuth), headline: distance,
+        let az = azimuth(of: d, from: pose)
+        let words = Direction.words(az)
+        setReadout(Readout(symbol: "arrow.up", arrow: quantized(az), headline: distance,
                            detail: "Way around: \(words)"))
         speakDirectionIfNeeded("Way around, \(words)", now)
         if now >= nextPing {
-            audio.ping(azimuth: azimuth, distance: r.bins[i])
-            nextPing = now + 0.8
+            audio.ping(azimuth: az, distance: 1.5)
+            nextPing = now + 0.7
         }
+    }
+
+    /// The smallest turn with at least 1.2 m of open walking corridor, sticking to the same side for a while.
+    private func chooseWayAround(_ r: DepthReading, _ now: CFTimeInterval) -> Float? {
+        let needed = max(1.2, r.ahead + 0.4)
+        let open = r.binAzimuths.indices.filter { abs(r.binAzimuths[$0]) >= 0.05 && r.bins[$0] >= needed }
+        let sameSide = now < preferredSideUntil
+            ? open.filter { r.binAzimuths[$0] * preferredSide > 0 } : []
+        let pool = sameSide.isEmpty ? open : sameSide
+        return pool.min { a, b in
+            let ta = abs(r.binAzimuths[a]), tb = abs(r.binAzimuths[b])
+            return ta != tb ? ta < tb : r.bins[a] > r.bins[b]
+        }.map { r.binAzimuths[$0] }
+    }
+
+    /// Open distance along the tested heading nearest to `az`, or nil if it's outside the camera's view.
+    private func clearance(_ r: DepthReading, at az: Float) -> Float? {
+        guard abs(az) <= 0.35 else { return nil }
+        let i = r.binAzimuths.indices.min { abs(r.binAzimuths[$0] - az) < abs(r.binAzimuths[$1] - az) }!
+        return r.bins[i]
+    }
+
+    private func azimuth(of direction: SIMD3<Float>, from pose: Pose) -> Float {
+        atan2(simd_dot(direction, pose.right), simd_dot(direction, pose.forward))
+    }
+
+    private func resetWayAround() {
+        closeSince = nil
+        wayDirection = nil
+        lastSpokenDirection = ""
     }
 
     /// Go to: 3D sound from the place's direction, a tap when facing it, spoken distance.
@@ -311,20 +367,24 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
-    /// Helper screen: keep the "aiming at" label current, once a second.
+    /// Helper screen: keep the "aiming at" label current, about every 1.5 seconds.
     private func helperTick(_ now: CFTimeInterval) {
-        guard now >= nextAim, let frame = arView.session.currentFrame else { return }
-        nextAim = now + 1
+        guard now >= nextAim, !recognizing, let frame = arView.session.currentFrame else { return }
+        nextAim = now + 1.5
         guard let p = reading?.centerPoint else {
             aimText = "Nothing measured. Move closer."
             return
         }
         let distance = simd_distance(p, Pose(frame.camera.transform).position)
-        let meshes = frame.anchors.compactMap { $0 as? ARMeshAnchor }
-        work.async { [weak self] in
-            let label = MeshLabel.classify(point: p, anchors: meshes).spoken ?? "Surface"
+        let orientation = currentImageOrientation
+        recognizing = true
+        vision.async { [weak self] in
+            let rec = Recognizer.run(frame, orientation: orientation, readText: false)
+            let label = rec.object.map { rec.objectConfident ? $0 : "Maybe \(Self.withArticle($0))" } ?? "Surface"
             DispatchQueue.main.async {
-                guard let self, self.helperOpen else { return }
+                guard let self else { return }
+                self.recognizing = false
+                guard self.helperOpen else { return }
                 self.aimText = String(format: "%@ · %.1f m", label, distance)
             }
         }
@@ -371,20 +431,66 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: - Actions
 
-    /// Says what surface is at the center of the camera, using the LiDAR mesh labels.
+    /// Says what's ahead: people (with distance and direction), the object in the middle of the view,
+    /// and any sign text. Uses Apple's on-device Vision models; distances come from LiDAR.
+    /// The LiDAR mesh label is only used for walls and floors, where it's reliable.
     func describeAhead() {
-        guard let frame = arView.session.currentFrame, let p = reading?.centerPoint else {
-            voice.say("I can't measure anything ahead yet. Walk slowly so it can scan.")
+        guard let frame = arView.session.currentFrame else {
+            voice.say("The camera isn't ready yet. Walk slowly so it can scan.")
             return
         }
-        let distance = simd_distance(p, Pose(frame.camera.transform).position)
+        guard !recognizing else { return }
+        recognizing = true
+        haptics.tap(intensity: 0.4, sharpness: 0.6)   // "looking"
+        let pose = Pose(frame.camera.transform)
+        let center = reading?.centerPoint
         let meshes = frame.anchors.compactMap { $0 as? ARMeshAnchor }
-        work.async { [weak self] in
-            let label = MeshLabel.classify(point: p, anchors: meshes).spoken ?? "Something"
+        let orientation = currentImageOrientation
+
+        vision.async { [weak self] in
+            let rec = Recognizer.run(frame, orientation: orientation, readText: true)
+            let meshLabel = center.flatMap { MeshLabel.classify(point: $0, anchors: meshes).spoken }
+            let sentence = Self.describe(rec, meshLabel: meshLabel,
+                                         centerDistance: center.map { simd_distance($0, pose.position) })
             DispatchQueue.main.async {
-                self?.voice.say(String(format: "%@, %.1f meters ahead.", label, distance))
+                self?.recognizing = false
+                self?.voice.say(sentence)
             }
         }
+    }
+
+    private static func describe(_ rec: Recognition, meshLabel: String?, centerDistance: Float?) -> String {
+        var parts: [String] = []
+        for person in rec.people.prefix(2) {
+            let words = Direction.words(person.azimuth)
+            if let d = person.distance {
+                parts.append(String(format: "Person, %.1f meters, %@", d, words))
+            } else {
+                parts.append("Person, \(words)")
+            }
+        }
+        let away = centerDistance.map { String(format: ", %.1f meters ahead", $0) } ?? ""
+        if let object = rec.object {
+            parts.append(rec.objectConfident ? "\(object)\(away)" : "Maybe \(Self.withArticle(object))\(away)")
+        } else if let m = meshLabel, ["Wall", "Floor"].contains(m) {
+            parts.append("\(m)\(away)")
+        } else if rec.people.isEmpty, !away.isEmpty {
+            parts.append("Something\(away)")
+        }
+        if let text = rec.text { parts.append("Sign says: \(text)") }
+        return parts.isEmpty ? "I can't tell what's ahead. Try again a little closer."
+                             : parts.joined(separator: ". ") + "."
+    }
+
+    /// "chair" → "a chair", "elevator" → "an elevator", "stairs" → "stairs".
+    private static func withArticle(_ name: String) -> String {
+        let lower = name.lowercased()
+        if ["people", "crowd", "stairs", "luggage"].contains(lower) { return lower }
+        return ("aeiou".contains(lower.first ?? "x") ? "an " : "a ") + lower
+    }
+
+    private var currentImageOrientation: CGImagePropertyOrientation {
+        Recognizer.imageOrientation(for: arView.window?.windowScene?.interfaceOrientation ?? .portrait)
     }
 
     /// Remember where the phone points and stands at the moment a Mark button is pressed.
@@ -456,11 +562,20 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         guard !analyzing, frame.timestamp - lastAnalysis >= 0.1 else { return }
         analyzing = true
         lastAnalysis = frame.timestamp
+        // Prefer ARKit's own floor plane; otherwise the lowest surface seen so far.
+        let planeFloor = frame.anchors
+            .compactMap { $0 as? ARPlaneAnchor }
+            .filter { $0.classification == .floor }
+            .map { $0.transform.columns.3.y }
+            .min()
+        let floorY = planeFloor ?? observedFloor
         work.async { [weak self] in
-            let r = DepthScan.analyze(frame)
+            let r = DepthScan.analyze(frame, floorY: floorY)
             DispatchQueue.main.async {
-                self?.reading = r
-                self?.analyzing = false
+                guard let self else { return }
+                self.reading = r
+                self.analyzing = false
+                if let low = r?.lowestSurface { self.observedFloor = min(self.observedFloor ?? low, low) }
             }
         }
     }

@@ -47,6 +47,7 @@ WCAG is written for web content. For a native app, this document follows WCAG 2.
 | 2.5.3 Label in name | The accessible names start with the visible text. |
 | 2.5.4 Motion actuation | Turning your body to steer is **essential** to wayfinding, which is an allowed exception. Nothing else depends on motion. |
 | 2.5.8 Target size (minimum) | Main buttons are at least 80 pt tall and other controls at least 44 pt, above both Apple's 44 pt and WCAG's 24 px. |
+| 3.2.6 Consistent help | **How to use** is always at the top of the main screen, and the Helper screen has its own **?** guide in the same place. |
 | 3.3.2 Labels or instructions | The text field has a visible section label ("Or type a name"), not just a placeholder. |
 | 4.1.2 Name, role, value | Built from native controls, with traits for the selected state. |
 | 4.1.3 Status messages | Status changes (saved, arrived, paused, headphones connected or disconnected, map loaded) are announced without moving focus. |

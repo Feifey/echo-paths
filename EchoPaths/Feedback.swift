@@ -58,14 +58,15 @@ final class Haptics {
     }
 }
 
-/// 3D sound: a short "ping" placed in a direction around the listener. Best with headphones.
+/// 3D sound: a short "ping" placed in a direction around the listener. Needs headphones.
 final class SpatialAudio {
     private let engine = AVAudioEngine()
     private let environment = AVAudioEnvironmentNode()
     private let player = AVAudioPlayerNode()
     private let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
-    private lazy var highPing = makePing(frequency: 988, duration: 0.12)
+    private lazy var highPing = makePing(frequency: 880, duration: 0.14)
     private lazy var lowPing = makePing(frequency: 523, duration: 0.16)
+    private var configObserver: NSObjectProtocol?
 
     init() {
         let session = AVAudioSession.sharedInstance()
@@ -74,16 +75,37 @@ final class SpatialAudio {
 
         engine.attach(environment)
         engine.attach(player)
-        engine.connect(player, to: environment, format: format)   // mono input is required for 3D placement
-        engine.connect(environment, to: engine.mainMixerNode, format: nil)
+        connectGraph()
 
         player.renderingAlgorithm = .HRTFHQ
+        player.sourceMode = .pointSource          // always place the sound in 3D
         environment.outputType = .headphones
         environment.listenerPosition = AVAudio3DPoint(x: 0, y: 0, z: 0)
         environment.distanceAttenuationParameters.referenceDistance = 1
         environment.distanceAttenuationParameters.maximumDistance = 10
         environment.distanceAttenuationParameters.rolloffFactor = 0.6
+
+        // Connecting AirPods (or any route change) stops the engine and can change the output format.
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.connectGraph()
+            self.startIfNeeded()
+        }
         startIfNeeded()
+    }
+
+    deinit {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+    }
+
+    /// Mono into the 3D mixer (required for placement), stereo out of it (left and right ears).
+    private func connectGraph() {
+        let rate = engine.outputNode.outputFormat(forBus: 0).sampleRate
+        let stereo = AVAudioFormat(standardFormatWithSampleRate: rate > 0 ? rate : 44_100, channels: 2)!
+        engine.connect(player, to: environment, format: format)
+        engine.connect(environment, to: engine.mainMixerNode, format: stereo)
     }
 
     /// True when sound can come from left and right: wired, Bluetooth or USB headphones.
@@ -96,10 +118,14 @@ final class SpatialAudio {
     /// azimuth: radians, negative = left, positive = right. distance in meters (closer = louder).
     func ping(azimuth: Float, distance: Float, high: Bool = false) {
         startIfNeeded()
+        // Small angles are hard to hear, so exaggerate them: 10° off sounds like about 18° off.
+        // Straight ahead stays straight ahead, so "turn until it's centered" still works.
+        let a = min(Float.pi / 2, abs(azimuth) * 1.8) * (azimuth < 0 ? -1 : 1)
         let d = min(max(distance, 1), 6)
         // The listener faces -z, so "straight ahead" is (0, 0, -d).
-        player.position = AVAudio3DPoint(x: sin(azimuth) * d, y: 0, z: -cos(azimuth) * d)
+        player.position = AVAudio3DPoint(x: sin(a) * d, y: 0, z: -cos(a) * d)
         player.scheduleBuffer(high ? highPing : lowPing, at: nil, options: [.interrupts])
+        if !player.isPlaying { player.play() }
     }
 
     private func startIfNeeded() {
@@ -112,17 +138,26 @@ final class SpatialAudio {
         }
     }
 
+    /// A click plus a tone with overtones. A pure sine wave is very hard to place in space;
+    /// the sharp click and the overtones give the ears the cues they need.
     private func makePing(frequency: Float, duration: Double) -> AVAudioPCMBuffer {
         let frames = AVAudioFrameCount(format.sampleRate * duration)
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
         buffer.frameLength = frames
         let data = buffer.floatChannelData![0]
         let rate = Float(format.sampleRate)
+        var seed: UInt32 = 0x9E37_79B9
         for i in 0..<Int(frames) {
             let t = Float(i) / rate
-            let attack = min(1, t / 0.005)
-            let decay = exp(-t * 18)
-            data[i] = sin(2 * Float.pi * frequency * t) * attack * decay * 0.8
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let noise = Float(seed) / Float(UInt32.max) * 2 - 1
+            let click = noise * exp(-t * 140)
+            var tone: Float = 0
+            for (harmonic, level) in [(1, 1.0), (2, 0.5), (3, 0.3), (5, 0.18)] as [(Float, Float)] {
+                tone += level * sin(2 * Float.pi * frequency * harmonic * t)
+            }
+            let attack = min(1, t / 0.002)
+            data[i] = (0.35 * tone * exp(-t * 20) + 0.6 * click) * attack * 0.8
         }
         return buffer
     }

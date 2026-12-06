@@ -18,29 +18,30 @@ On first launch, a 7-step setup reads itself aloud, or speaks through VoiceOver 
 6. The main screen, described from top to bottom
 7. Ready to start
 
-The camera only turns on after **Start**. To replay setup: **Helper → More tools → Replay setup guide**.
+The camera only turns on after **Start**. Replay setup any time with **How to use** at the top of the main screen. Setup also plays again automatically after an update that changes how the app works.
 
 ## Main screen
 
 The screen is built for low vision: the live camera behind dark, see-through cards so the text stays readable (with Increase Contrast or Reduce Transparency on, the background turns solid black), one large readout, and five big buttons. From top to bottom:
 
-1. **Readout.** Very large text, such as "Clear", "2.1 m" or "Arrived", with an arrow pointing the way. Tap it to hear it again.
-2. **What's ahead?** Says what is in front of you (door, wall, seat, table, window) and how far it is. A two-finger double-tap does the same with VoiceOver on.
-3. **Explore | Go to…** The two modes. The selected one is yellow with a checkmark.
-4. **Pause | Helper.** Pause stops all sound, vibration and speech. Helper opens the screen for a sighted helper.
+1. **How to use.** Plays the setup guide again.
+2. **Readout.** Very large text, such as "Clear", "2.1 m" or "Arrived", with an arrow pointing the way. Tap it to hear it again.
+3. **What's ahead?** Names people (with distance and direction), the object in the middle of the view (curtain, chair, door, stairs…) and reads sign text. It uses Apple's on-device Vision models with LiDAR for distance; nothing leaves the phone. When unsure it says "maybe". A two-finger double-tap does the same with VoiceOver on.
+4. **Explore | Go to…** The two modes. The selected one is yellow with a checkmark.
+5. **Pause | Helper.** Pause stops all sound, vibration and speech. Helper opens the screen for a sighted helper.
 
 ## Modes
 
 | Mode | What it does |
 |---|---|
-| **Explore** | The default. The phone taps faster as something ahead gets closer, from 3 m in. Under 1.5 m, if a side is open, it plays a ping from the way around and the arrow points there. If every side is blocked, it says "Blocked. Turn slowly to find a way." |
+| **Explore** | The default. The phone taps faster as something in your 60 cm walking corridor gets closer, from 2.5 m in. Only within 1 m does it suggest a way around: the smallest turn whose own walking corridor has at least 1.2 m free, played as a sound from that side. It keeps the same suggestion while you turn instead of jumping around. If nothing is open, it says "Blocked. Turn slowly to find a way." The floor is found with ARKit, so it isn't mistaken for an obstacle. |
 | **Go to** | Pick a saved place. A sound comes from its direction and a soft tap means you're facing it. The distance is spoken every 8 s, obstacles still tap, and it says "Arrived" and switches back to Explore. |
 
-Without headphones (or with Mono Audio on), Echo Paths says the direction out loud instead, such as "slightly left", and announces when headphones connect or disconnect.
+The sounds are short clicks with overtones, which ears can place much better than pure tones, and small angles are exaggerated so "slightly left" is easy to hear. Without headphones (or with Mono Audio on), Echo Paths says the direction out loud instead, such as "slightly left", and announces when headphones connect or disconnect.
 
 ## Helper screen
 
-For a sighted helper setting up places before the walk. It shows the camera with a crosshair and says what it's aimed at.
+For a sighted helper setting up places before the walk. A short guide opens the first time (and from the **?** button). It shows the camera with a crosshair and says what it's aimed at.
 
 - **Mark what I'm aiming at** or **Mark where I'm standing**, then pick a name (Door, Exit, Seat…) or type one.
 - **More tools:** Save map (keeps places after the app closes), Load saved map, Show scan mesh, Replay setup guide.

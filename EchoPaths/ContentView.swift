@@ -10,6 +10,9 @@ struct ContentView: View {
     @State private var showOnboarding = false
     @State private var showHelper = false
     @AppStorage("hasOnboarded") private var hasOnboarded = false
+    /// Bump when the app changes enough that people should hear setup again.
+    @AppStorage("setupVersion") private var setupVersion = 0
+    private static let currentSetupVersion = 2
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -24,18 +27,28 @@ struct ContentView: View {
                            onDone: { showHelper = false },
                            onReplaySetup: { showHelper = false; showOnboarding = true })
             } else {
-                MainView(echo: echo, onOpenHelper: { showHelper = true })
+                MainView(echo: echo,
+                         onOpenHelper: { showHelper = true },
+                         onOpenSetup: { showOnboarding = true })
                     .background((contrast == .increased || reduceTransparency ? Color.black : Color.clear).ignoresSafeArea())
             }
         }
         .onAppear {
-            if hasOnboarded { echo.start() } else { showOnboarding = true }
+            if hasOnboarded && setupVersion >= Self.currentSetupVersion {
+                echo.start()
+            } else {
+                showOnboarding = true   // first launch, or the app changed: teach it again
+            }
         }
         .onChange(of: showOnboarding) { _, shown in echo.paused = shown }
-        .onChange(of: showHelper) { _, open in echo.helperOpen = open }
+        .onChange(of: showHelper) { _, open in
+            echo.helperOpen = open
+            if open { echo.speak("Helper screen. This is for a sighted helper to save places.") }
+        }
         .fullScreenCover(isPresented: $showOnboarding) {
             OnboardingView(echo: echo) {
                 hasOnboarded = true
+                setupVersion = Self.currentSetupVersion
                 showOnboarding = false
                 echo.paused = false
                 echo.start()
@@ -52,6 +65,7 @@ struct ContentView: View {
 struct MainView: View {
     @ObservedObject var echo: EchoSession
     let onOpenHelper: () -> Void
+    let onOpenSetup: () -> Void
     @State private var showPlaces = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -74,6 +88,21 @@ struct MainView: View {
 
     private var content: some View {
         VStack(spacing: 12) {
+            HStack {
+                Spacer()
+                Button(action: onOpenSetup) {
+                    Label("How to use", systemImage: "questionmark.circle.fill")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 48)
+                        .readableBackground(Capsule())
+                        .overlay(Capsule().stroke(.white.opacity(0.7), lineWidth: 1.5))
+                }
+                .accessibilityHint("Replays the setup guide that explains each part of the app.")
+                .accessibilityInputLabels([Text("How to use"), Text("Help"), Text("Guide")])
+            }
+
             ReadoutCard(readout: echo.readout, mode: echo.mode, paused: echo.feedbackPaused) {
                 echo.repeatReadout()
             }
@@ -271,6 +300,8 @@ struct HelperView: View {
     let onReplaySetup: () -> Void
     @State private var naming = false
     @State private var markStanding = false
+    @State private var showGuide = false
+    @AppStorage("seenHelperGuide") private var seenHelperGuide = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -279,6 +310,17 @@ struct HelperView: View {
                     .font(.largeTitle.weight(.heavy))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
+                Button {
+                    showGuide = true
+                } label: {
+                    Label("How it works", systemImage: "questionmark.circle.fill")
+                        .labelStyle(.iconOnly)
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 48, minHeight: 48)
+                }
+                .accessibilityLabel("How Helper works")
+                .accessibilityInputLabels([Text("How it works"), Text("Help")])
                 Button("Done", action: onDone)
                     .font(.title3.weight(.bold))
                     .foregroundStyle(.black)
@@ -338,6 +380,71 @@ struct HelperView: View {
         }
         .padding(16)
         .sheet(isPresented: $naming) { NameSheet(echo: echo, standingHere: markStanding) }
+        .sheet(isPresented: $showGuide) { HelperGuide(echo: echo) }
+        .onAppear {
+            if !seenHelperGuide { seenHelperGuide = true; showGuide = true }
+        }
+    }
+}
+
+/// Explains the Helper screen to the sighted helper, the first time and from "How it works".
+struct HelperGuide: View {
+    @ObservedObject var echo: EchoSession
+    @Environment(\.dismiss) private var dismiss
+
+    private let steps: [(String, String)] = [
+        ("figure.walk", "Walk around the room for about 20 seconds, so the phone can scan it."),
+        ("scope", "Aim the cross at a place, like a door, and choose Mark what I'm aiming at. Or stand on a spot and choose Mark where I'm standing."),
+        ("character.cursor.ibeam", "Pick a name, like Door, or type one."),
+        ("square.and.arrow.down", "Choose More tools, then Save map, so the places are kept after the app closes."),
+        ("checkmark.circle.fill", "Choose Done and hand the phone back. They choose Go to, then the place, and follow the sound."),
+    ]
+
+    private var spoken: String {
+        "Helper is for a sighted friend, guide or staff member. You save places so the person using Echo Paths can be led to them. "
+            + steps.enumerated().map { "Step \($0.offset + 1). \($0.element.1)" }.joined(separator: " ")
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Helper is for a sighted friend, guide or staff member. You save places so the person using Echo Paths can be led to them.")
+                        .font(.title3.weight(.semibold))
+                    ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
+                        HStack(alignment: .top, spacing: 14) {
+                            Text("\(i + 1)")
+                                .font(.title2.weight(.heavy))
+                                .foregroundStyle(.black)
+                                .frame(width: 44, height: 44)
+                                .background(Color.yellow, in: Circle())
+                                .accessibilityHidden(true)
+                            Text(step.1)
+                                .font(.body.weight(.medium))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("Step \(i + 1) of \(steps.count). \(step.1)")
+                    }
+                    Button {
+                        echo.speak(spoken)
+                    } label: {
+                        Label("Read aloud", systemImage: "speaker.wave.2.fill")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .tint(.white)
+                }
+                .padding(20)
+            }
+            .navigationTitle("How Helper Works")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Got it") { dismiss() }.fontWeight(.bold)
+                }
+            }
+        }
     }
 }
 
