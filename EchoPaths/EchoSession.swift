@@ -21,7 +21,7 @@ enum Mode: String, CaseIterable, Identifiable {
 
     var hint: String {
         switch self {
-        case .explore: return "Vibrates as things in front of you get closer, and plays a sound toward the way around."
+        case .explore: return "Vibrates as things in front of you get closer. A soft tick shows where the path turns."
         case .goTo: return "Choose a saved place, then follow the sound to it."
         }
     }
@@ -101,10 +101,16 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     private var recognizing = false
     /// Lowest surface seen so far (world y): the floor, once it's been in view.
     private var observedFloor: Float?
-    /// Explore: when the obstacle ahead first came within 1 m (ignores a single noisy frame).
-    private var closeSince: CFTimeInterval?
-    /// Explore: the way around we suggested, as a world direction, so it doesn't jump around as you turn.
-    private var wayDirection: SIMD3<Float>?
+    /// Explore: where the open path goes. A bend is stored as a world direction so it doesn't jump as you turn.
+    private enum Path { case straight, bend(SIMD3<Float>), none }
+    private var path: Path = .straight
+    private var pathChosenAt: CFTimeInterval = 0
+    private var wasOffPath = false
+    /// Explore: "Blocked" is said once per time you get stuck, not over and over.
+    private var blockedSince: CFTimeInterval?
+    private var saidBlocked = false
+    /// Recent positions and facing, to tell walking or turning apart from standing still.
+    private var motion: [(t: CFTimeInterval, position: SIMD3<Float>, forward: SIMD3<Float>)] = []
     /// Explore: keep suggesting the same side for a few seconds instead of flipping left and right.
     private var preferredSide: Float = 0
     private var preferredSideUntil: CFTimeInterval = 0
@@ -205,7 +211,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         lastSpokenDirection = ""
         nextSpeech = CACurrentMediaTime() + 3
         guard announce, m == .explore else { return }
-        voice.say("Explore. The phone vibrates as things get closer, and a sound points the way around.")
+        voice.say("Explore. The phone vibrates as things get closer. A soft tick shows where the path turns. Silence means straight ahead is open.")
     }
 
     func guide(to p: SavedPoint) {
@@ -245,71 +251,111 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             return
         }
         switch mode {
-        case .explore: exploreTick(now, Pose(frame.camera.transform))
+        case .explore:
+            // Camera pointing steeply down: probably sitting down or reaching for something.
+            let lookingDown = -frame.camera.transform.columns.2.y < -0.6
+            exploreTick(now, Pose(frame.camera.transform), lookingDown: lookingDown)
         case .goTo: guideTick(now, Pose(frame.camera.transform))
         }
     }
 
-    /// Explore = haptic cane + "way around" sound.
-    /// Taps speed up as the obstacle in your walking corridor gets closer (from 2.5 m).
-    /// Only when it's within 1 m does it suggest a way around: the smallest turn
-    /// whose own walking corridor is open, played as a sound from that direction.
-    private func exploreTick(_ now: CFTimeInterval, _ pose: Pose) {
+    /// Explore = haptic cane + path sound.
+    /// - Taps speed up as something in your 60 cm walking corridor gets closer, from 2 m.
+    /// - Path sound: when the open path bends away from straight ahead (something within 1.5 m),
+    ///   a soft tick comes from the path's direction. Silence means straight ahead is open, and one
+    ///   centered tick says you've lined up again. Only while you're walking or turning.
+    /// - "Blocked" is spoken once, only within 0.5 m with no open path, and not while you're standing
+    ///   still or looking down (sitting down, reaching for a chair). The taps still warn you.
+    private func exploreTick(_ now: CFTimeInterval, _ pose: Pose, lookingDown: Bool) {
         guard let r = reading else { setReadout(.scanning("Measuring the space")); return }
-        obstacleTaps(now, ahead: r.ahead, range: 2.5)
-
-        guard r.ahead < 2.5 else {
-            resetWayAround()
-            setReadout(Readout(symbol: "checkmark.circle.fill", arrow: nil, headline: "Clear",
-                               detail: "Nothing within 2.5 m ahead"))
-            return
-        }
+        let active = isWalkingOrTurning(now, pose)
+        obstacleTaps(now, ahead: r.ahead, range: 2.0)
+        let pathAzimuth = updatePath(r, pose, now)
         let distance = String(format: "%.1f m", r.ahead)
-        guard r.ahead < 1.0 else {
-            // Still room to walk: no need to turn yet. The taps say how close it is.
-            resetWayAround()
-            setReadout(Readout(symbol: "exclamationmark.triangle.fill", arrow: nil, headline: distance,
-                               detail: "Obstacle ahead"))
-            return
-        }
 
-        // Within 1 m. Wait a moment so one noisy frame doesn't send you turning.
-        if closeSince == nil { closeSince = now }
-        guard now - closeSince! >= 0.4 else {
-            setReadout(Readout(symbol: "exclamationmark.triangle.fill", arrow: nil, headline: distance,
-                               detail: "Slow down"))
-            return
-        }
-
-        // Keep the way we already suggested while it's still open.
-        if let d = wayDirection {
-            let az = azimuth(of: d, from: pose)
-            if let c = clearance(r, at: az), c < 0.8 { wayDirection = nil }
-        }
-        if wayDirection == nil, let az = chooseWayAround(r, now) {
-            wayDirection = simd_normalize(pose.forward * cos(az) + pose.right * sin(az))
-            preferredSide = az < 0 ? -1 : 1
-            preferredSideUntil = now + 4
-        }
-
-        guard let d = wayDirection else {
-            setReadout(Readout(symbol: "hand.raised.fill", arrow: nil, headline: "Blocked",
-                               detail: "Turn slowly to find a way"))
-            if now >= nextSpeech {
-                voice.say("Blocked. Turn slowly to find a way.", interrupt: false)
-                nextSpeech = now + 4
+        // Stuck: very close and nowhere open.
+        if pathAzimuth == nil {
+            if r.ahead < 0.5 {
+                if blockedSince == nil { blockedSince = now }
+                setReadout(Readout(symbol: "hand.raised.fill", arrow: nil, headline: "Blocked",
+                                   detail: "Turn slowly to find a way"))
+                if !saidBlocked, now - blockedSince! >= 1.0, active, !lookingDown {
+                    voice.say("Blocked. Turn slowly.", interrupt: false)
+                    saidBlocked = true
+                }
+            } else {
+                setReadout(Readout(symbol: "exclamationmark.triangle.fill", arrow: nil, headline: distance,
+                                   detail: "No open path yet. Turn slowly."))
             }
             return
         }
-        let az = azimuth(of: d, from: pose)
-        let words = Direction.words(az)
-        setReadout(Readout(symbol: "arrow.up", arrow: quantized(az), headline: distance,
-                           detail: "Way around: \(words)"))
-        speakDirectionIfNeeded("Way around, \(words)", now)
-        if now >= nextPing {
-            audio.ping(azimuth: az, distance: 1.5)
-            nextPing = now + 0.7
+        if r.ahead >= 0.8 { blockedSince = nil; saidBlocked = false }   // backed off or turned: a new episode
+
+        // The path bends: tick from its direction.
+        if let az = pathAzimuth, abs(az) >= 0.1 {
+            wasOffPath = true
+            let words = Direction.words(az)
+            setReadout(Readout(symbol: "arrow.up", arrow: quantized(az), headline: distance,
+                               detail: "Path: \(words)"))
+            speakDirectionIfNeeded("Path \(words)", now)
+            if active, !lookingDown, now >= nextPing {
+                audio.tick(azimuth: az)
+                nextPing = now + (r.ahead < 1 ? 0.5 : 0.9)
+            }
+            return
         }
+
+        // Straight ahead is the path.
+        if wasOffPath {
+            wasOffPath = false
+            lastSpokenDirection = ""
+            if active, !lookingDown { audio.tick(azimuth: 0) }   // "lined up"
+        }
+        if r.ahead >= 2.0 {
+            setReadout(Readout(symbol: "checkmark.circle.fill", arrow: nil, headline: "Clear",
+                               detail: "Nothing within 2 m ahead"))
+        } else {
+            setReadout(Readout(symbol: "exclamationmark.triangle.fill", arrow: nil, headline: distance,
+                               detail: "Obstacle ahead"))
+        }
+    }
+
+    /// Where the open path goes, relative to where the phone points: 0 = straight ahead, nil = nowhere open.
+    /// Keeps a chosen bend while it's still open, so the sound doesn't jump around as you turn.
+    private func updatePath(_ r: DepthReading, _ pose: Pose, _ now: CFTimeInterval) -> Float? {
+        if r.ahead >= 1.5 { path = .straight; return 0 }
+
+        if case .bend(let d) = path {
+            let az = azimuth(of: d, from: pose)
+            if abs(az) < 0.08 {
+                if r.ahead >= 1.0 { path = .straight; return 0 }   // turned onto it, and it's open
+            } else if let c = clearance(r, at: az) {
+                if c >= 1.0 { return az }
+            } else if now - pathChosenAt < 3 {
+                return az                                          // out of view while you turn: keep it a moment
+            }
+        }
+        if let az = chooseWayAround(r, now) {
+            path = .bend(simd_normalize(pose.forward * cos(az) + pose.right * sin(az)))
+            pathChosenAt = now
+            preferredSide = az < 0 ? -1 : 1
+            preferredSideUntil = now + 4
+            return az
+        }
+        if r.ahead >= 1.0 { path = .straight; return 0 }       // nothing better, but still a step or two of room
+        path = .none
+        return nil
+    }
+
+    /// True if you've moved 25 cm or turned about 15° in the last 1.5 seconds.
+    private func isWalkingOrTurning(_ now: CFTimeInterval, _ pose: Pose) -> Bool {
+        motion.append((now, pose.position, pose.forward))
+        motion.removeAll { now - $0.t > 1.5 }
+        guard let first = motion.first else { return false }
+        var moved = pose.position - first.position
+        moved.y = 0
+        let turned = acos(max(-1, min(1, simd_dot(first.forward, pose.forward))))
+        return simd_length(moved) > 0.25 || turned > 0.25
     }
 
     /// The smallest turn with at least 1.2 m of open walking corridor, sticking to the same side for a while.
@@ -334,12 +380,6 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     private func azimuth(of direction: SIMD3<Float>, from pose: Pose) -> Float {
         atan2(simd_dot(direction, pose.right), simd_dot(direction, pose.forward))
-    }
-
-    private func resetWayAround() {
-        closeSince = nil
-        wayDirection = nil
-        lastSpokenDirection = ""
     }
 
     /// Go to: 3D sound from the place's direction, a tap when facing it, spoken distance.
@@ -478,27 +518,37 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
+    /// Short on purpose: the thing in the middle first, then people, then a sign. At most two of these.
+    /// Distances are rough ("2 meters", "within reach"): precise decimals are noise when you're listening.
     private static func describe(_ rec: Recognition, meshLabel: String?, centerDistance: Float?) -> String {
         var parts: [String] = []
-        for person in rec.people.prefix(2) {
-            let words = Direction.words(person.azimuth)
-            if let d = person.distance {
-                parts.append(String(format: "Person, %.1f meters, %@", d, words))
-            } else {
-                parts.append("Person, \(words)")
-            }
-        }
-        let away = centerDistance.map { String(format: ", %.1f meters ahead", $0) } ?? ""
+        let away = centerDistance.map { ", " + rough($0) } ?? ""
+
         if let object = rec.object {
-            parts.append(rec.objectConfident ? "\(object)\(away)" : "Maybe \(Self.withArticle(object))\(away)")
+            parts.append(rec.objectConfident ? "\(object)\(away)" : "Maybe \(withArticle(object))\(away)")
         } else if let m = meshLabel, ["Wall", "Floor"].contains(m) {
             parts.append("\(m)\(away)")
         } else if rec.people.isEmpty, !away.isEmpty {
             parts.append("Something\(away)")
         }
-        if let text = rec.text { parts.append("Sign says: \(text)") }
-        return parts.isEmpty ? "I can't tell what's ahead. Try again a little closer."
-                             : parts.joined(separator: ". ") + "."
+
+        if let nearest = rec.people.first {
+            let distance = nearest.distance.map { ", " + rough($0) } ?? ""
+            let words = Direction.words(nearest.azimuth)
+            parts.append(rec.people.count == 1 ? "Person\(distance), \(words)"
+                                               : "\(rec.people.count) people, nearest\(distance), \(words)")
+        }
+        if let text = rec.text { parts.append("Sign: \(text)") }
+
+        let said = parts.prefix(2)
+        return said.isEmpty ? "Not sure. Try a little closer." : said.joined(separator: ". ") + "."
+    }
+
+    /// 0.6 → "within reach", 1.4 → "1 meter", 2.6 → "3 meters".
+    private static func rough(_ d: Float) -> String {
+        if d < 0.8 { return "within reach" }
+        let m = max(1, Int(d.rounded()))
+        return "\(m) meter\(m == 1 ? "" : "s")"
     }
 
     /// "chair" → "a chair", "elevator" → "an elevator", "stairs" → "stairs".

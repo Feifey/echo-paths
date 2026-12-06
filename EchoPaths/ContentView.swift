@@ -12,7 +12,7 @@ struct ContentView: View {
     @AppStorage("hasOnboarded") private var hasOnboarded = false
     /// Bump when the app changes enough that people should hear setup again.
     @AppStorage("setupVersion") private var setupVersion = 0
-    private static let currentSetupVersion = 2
+    private static let currentSetupVersion = 3
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 

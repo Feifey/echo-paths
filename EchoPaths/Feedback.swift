@@ -66,6 +66,8 @@ final class SpatialAudio {
     private let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
     private lazy var highPing = makePing(frequency: 880, duration: 0.14)
     private lazy var lowPing = makePing(frequency: 523, duration: 0.16)
+    /// Explore's path sound: shorter and softer than Go to's ping, so the two are easy to tell apart.
+    private lazy var pathTick = makePing(frequency: 1_320, duration: 0.06)
     private var configObserver: NSObjectProtocol?
 
     init() {
@@ -117,15 +119,25 @@ final class SpatialAudio {
 
     /// azimuth: radians, negative = left, positive = right. distance in meters (closer = louder).
     func ping(azimuth: Float, distance: Float, high: Bool = false) {
+        play(high ? highPing : lowPing, azimuth: azimuth, distance: distance, volume: 1)
+    }
+
+    private func play(_ buffer: AVAudioPCMBuffer, azimuth: Float, distance: Float, volume: Float) {
         startIfNeeded()
+        player.volume = volume
         // Small angles are hard to hear, so exaggerate them: 10° off sounds like about 18° off.
         // Straight ahead stays straight ahead, so "turn until it's centered" still works.
         let a = min(Float.pi / 2, abs(azimuth) * 1.8) * (azimuth < 0 ? -1 : 1)
         let d = min(max(distance, 1), 6)
         // The listener faces -z, so "straight ahead" is (0, 0, -d).
         player.position = AVAudio3DPoint(x: sin(a) * d, y: 0, z: -cos(a) * d)
-        player.scheduleBuffer(high ? highPing : lowPing, at: nil, options: [.interrupts])
+        player.scheduleBuffer(buffer, at: nil, options: [.interrupts])
         if !player.isPlaying { player.play() }
+    }
+
+    /// A soft tick from the direction of the open path (Explore).
+    func tick(azimuth: Float) {
+        play(pathTick, azimuth: azimuth, distance: 2, volume: 0.55)
     }
 
     private func startIfNeeded() {
