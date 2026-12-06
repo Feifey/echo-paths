@@ -30,6 +30,16 @@ The screen is built for low vision: the live camera behind dark, see-through car
 4. **Explore | Go to…** The two modes. The selected one is yellow with a checkmark.
 5. **Pause | Helper.** Pause stops all sound, vibration and speech. Helper opens the screen for a sighted helper.
 
+## Hands-free shortcuts
+
+The phone is held like a flashlight, so Echo Paths offers two shortcuts that don't need the screen: **What's Ahead** and **Pause or Resume**.
+
+- **Siri:** "What's ahead in Echo Paths", or "Pause Echo Paths".
+- **Action button** (iPhone 15 Pro and later): Settings → Action Button → Shortcut → Echo Paths → What's Ahead.
+- **Back Tap:** Settings → Accessibility → Touch → Back Tap → Double Tap → What's Ahead. If it isn't listed, add it first in the Shortcuts app (+ → Echo Paths → What's Ahead).
+
+Each shortcut brings Echo Paths to the front, because the camera only works while it's open.
+
 ## Modes
 
 | Mode | What it does |

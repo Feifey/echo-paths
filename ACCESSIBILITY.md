@@ -11,6 +11,7 @@ WCAG is written for web content. For a native app, this document follows WCAG 2.
 | **VoiceOver** | Every control has a label, a hint and the right traits (button, selected, header). The decorative icons and the camera view are hidden from VoiceOver. Spoken guidance goes through VoiceOver announcements, so there aren't two voices at once, and urgent messages interrupt. In onboarding, VoiceOver focus moves to each new step's title. |
 | **VoiceOver Magic Tap** | A two-finger double-tap anywhere on the main screen runs **What's ahead?** |
 | **VoiceOver actions rotor** | Saved points have a **Delete** action, so no swipe is needed. |
+| **Siri, Back Tap, Action button** | **What's Ahead** and **Pause or Resume** are App Shortcuts, so they work by voice, by tapping the back of the phone, or with the Action button, without finding a button on screen. |
 | **Voice Control** | Each button's spoken name matches its visible label ("Explore", "Go to", "Pause", "Helper", "What's ahead"), and some have extra names ("Places", "Describe", "Resume"). |
 | **Larger Text (Dynamic Type)** | All text uses system text styles and grows up to the largest accessibility size. Nothing shrinks or truncates. At accessibility sizes, the main buttons stack in one scrolling column with the icon beside the label. Onboarding scrolls. |
 | **Bold Text** | Handled automatically by the system text styles. |

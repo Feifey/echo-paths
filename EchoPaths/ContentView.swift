@@ -6,7 +6,7 @@ import SwiftUI
 /// With Increase Contrast or Reduce Transparency on, the camera is hidden behind solid black.
 /// A sighted helper opens the Helper screen to mark places.
 struct ContentView: View {
-    @StateObject private var echo = EchoSession()
+    @StateObject private var echo = EchoSession.shared
     @State private var showOnboarding = false
     @State private var showHelper = false
     @AppStorage("hasOnboarded") private var hasOnboarded = false

@@ -58,6 +58,12 @@ struct SavedPoint: Identifiable, Hashable {
 
 /// Runs the AR session and turns what the LiDAR sees into vibration, sound and speech.
 final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
+    /// One session for the whole app, so Siri, Back Tap and the Action button can reach it.
+    static let shared = EchoSession()
+
+    /// True once the camera is running and delivering frames.
+    var isRunning: Bool { arView.session.currentFrame != nil }
+
     let arView = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
     let supportsLiDAR = ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)
 
