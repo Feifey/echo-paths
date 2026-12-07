@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 
 let codes = [
     ("artwork-text", "Untitled (Echo), 2026. A large wall piece of folded paper strips, painted deep blue. Run your hand along the bottom edge: the strips get closer together toward the right."),
+    ("artwork-2-text", "Low Tide, 2025. Six ceramic bowls on a long table, each holding a little water. Listen closely: a speaker under the table plays waves."),
+    ("artwork-3-text", "Night Shift, 2024. A sound piece in the corner: city recordings from 2 to 5 in the morning, about 8 minutes long."),
     ("link-page", "https://www.apple.com/accessibility/"),
 ]
 let out = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "."
