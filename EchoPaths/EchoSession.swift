@@ -56,6 +56,36 @@ struct SavedPoint: Identifiable, Hashable {
     var position: SIMD3<Float>
 }
 
+/// A QR code the camera has seen, kept where it is in the room so you can be guided to it.
+/// In a museum these sit next to artworks and link to text or an audio guide.
+struct InfoCode: Identifiable, Hashable {
+    let id: UUID
+    let payload: String
+    var position: SIMD3<Float>
+
+    /// A web address, if the code holds one.
+    var url: URL? {
+        guard let u = URL(string: payload), let scheme = u.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", u.host != nil else { return nil }
+        return u
+    }
+
+    /// A link straight to a sound file plays inside the app, so the camera keeps running.
+    var isAudio: Bool {
+        guard let ext = url?.pathExtension.lowercased() else { return false }
+        return ["mp3", "m4a", "aac", "wav", "aiff"].contains(ext)
+    }
+
+    /// Short enough to say and to show in a list: the website, or the first few words.
+    var shortName: String {
+        if let host = url?.host {
+            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }
+        let words = payload.split(whereSeparator: \.isWhitespace).prefix(5).joined(separator: " ")
+        return words.count < payload.count ? words + "…" : words
+    }
+}
+
 /// Runs the AR session and turns what the LiDAR sees into vibration, sound and speech.
 final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     /// One session for the whole app, so Siri, Back Tap and the Action button can reach it.
@@ -72,6 +102,17 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var readout = Readout.scanning("Move the phone slowly")
     @Published private(set) var points: [SavedPoint] = []
     @Published private(set) var target: SavedPoint?
+    /// QR codes seen since the app opened.
+    @Published private(set) var codes: [InfoCode] = []
+    /// The code being read on screen. Walking feedback stops while it's open.
+    @Published var openedCode: InfoCode? {
+        didSet {
+            guard openedCode == nil, oldValue != nil else { return }
+            stopCodeAudio()
+            nextPing = 0
+        }
+    }
+    @Published private(set) var codeAudioPlaying = false
     @Published private(set) var savedMaps: [SavedMap] = []
     /// The map that was last saved or loaded in this session, so saving again can offer the same name.
     @Published private(set) var currentMapName: String?
@@ -137,6 +178,8 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     private var pendingPointed: SIMD3<Float>?
     private var pendingStanding: SIMD3<Float>?
     private var routeObserver: NSObjectProtocol?
+    private var codePlayer: AVPlayer?
+    private var codePlayerObserver: NSObjectProtocol?
 
     private static let pointPrefix = "ep:"
     private static var documents: URL {
@@ -233,7 +276,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             whereText = ", \(max(1, Int(rel.distance.rounded()))) meters, \(Direction.words(rel.azimuth))"
         }
         let how = needsSpokenDirections ? "Directions will be spoken as you turn." : "Turn toward the sound."
-        voice.say("Going to \(p.name)\(whereText). \(how) A soft tap means you're facing it.")
+        voice.say("Going to \(p.name)\(whereText). \(how) A quick double tap means you're facing it.")
     }
 
     func togglePause() {
@@ -254,7 +297,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     // MARK: - Feedback loop (20 times a second)
 
     private func tick() {
-        guard !paused, let frame = arView.session.currentFrame else { return }
+        guard !paused, openedCode == nil, let frame = arView.session.currentFrame else { return }
         let now = CACurrentMediaTime()
         if helperOpen { helperTick(now); return }
         prefetchRecognition(now, frame)
@@ -401,13 +444,15 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             return
         }
         let rel = pose.relative(target.position)
+        // A QR code is usually on a wall or a label stand: arm's length away is close enough.
+        let code = codes.first { $0.id == target.id }
 
-        if rel.distance < 0.8 {
+        if rel.distance < (code == nil ? 0.8 : 1.0) {
             setReadout(Readout(symbol: "checkmark.seal.fill", arrow: nil, headline: "Arrived",
                                detail: "You're at \(target.name)."))
-            voice.say("Arrived at \(target.name).")
             haptics.success()
             select(.explore, announce: false)
+            if let code { open(code, arrived: true) } else { voice.say("Arrived at \(target.name).") }
             return
         }
 
@@ -533,11 +578,32 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
         vision.async { [weak self] in
             let rec = recent ?? Recognizer.run(frame, orientation: orientation, readText: false)
+
+            // A QR code within reach: read it instead of describing the room.
+            let codeSpots = rec.codes.compactMap { c in c.position.map { (c, pose.relative($0)) } }
+                .sorted { $0.1.distance < $1.1.distance }
+            if let (near, rel) = codeSpots.first, rel.distance < 1.2 {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.describing = false
+                    self.noteCodes(rec.codes, announce: false)
+                    if let code = self.codes.first(where: { $0.payload == near.payload }) {
+                        self.open(code, arrived: false)
+                    }
+                }
+                return
+            }
+            let codePart = codeSpots.first.map { "QR code, \(Self.rough($0.1.distance)), \(Direction.words($0.1.azimuth))" }
+
             let meshLabel = rec.object == nil
                 ? center.flatMap { MeshLabel.classify(point: $0, anchors: meshes).spoken } : nil
             let sentence = Self.describe(rec, meshLabel: meshLabel,
-                                         centerDistance: center.map { simd_distance($0, pose.position) })
-            DispatchQueue.main.async { self?.voice.say(sentence) }
+                                         centerDistance: center.map { simd_distance($0, pose.position) },
+                                         codePart: codePart)
+            DispatchQueue.main.async {
+                self?.noteCodes(rec.codes, announce: false)
+                self?.voice.say(sentence)
+            }
 
             let sign = Recognizer.run(frame, orientation: orientation, objects: false, readText: true).text
             DispatchQueue.main.async {
@@ -559,14 +625,17 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             DispatchQueue.main.async {
                 self?.prefetched = (rec, now, forward)
                 self?.prefetching = false
+                self?.noteCodes(rec.codes, announce: true)
             }
         }
     }
 
     /// Short on purpose: the thing in the middle first, then people, then a sign. At most two of these.
     /// Distances are rough ("2 meters", "within reach"): precise decimals are noise when you're listening.
-    private static func describe(_ rec: Recognition, meshLabel: String?, centerDistance: Float?) -> String {
+    private static func describe(_ rec: Recognition, meshLabel: String?, centerDistance: Float?,
+                                 codePart: String? = nil) -> String {
         var parts: [String] = []
+        if let codePart { parts.append(codePart) }   // in a museum, the code is what you're looking for
         let away = centerDistance.map { ", " + rough($0) } ?? ""
 
         if let object = rec.object {
@@ -640,6 +709,74 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     func distanceText(to p: SavedPoint) -> String {
         guard let f = arView.session.currentFrame else { return "" }
         return String(format: "%.1f m", Pose(f.camera.transform).relative(p.position).distance)
+    }
+
+    // MARK: - QR codes
+
+    /// Remembers each code where it was seen. A new code is announced once, with a chime from its direction.
+    private func noteCodes(_ found: [Recognition.Code], announce: Bool) {
+        for c in found {
+            guard let p = c.position else { continue }   // no distance yet: wait until LiDAR measures it
+            if let i = codes.firstIndex(where: { $0.payload == c.payload }) {
+                codes[i].position = p                     // the latest sighting is usually the closest, so the best
+                if target?.id == codes[i].id { target?.position = p }
+                continue
+            }
+            let code = InfoCode(id: UUID(), payload: c.payload, position: p)
+            codes.append(code)
+            guard announce, !feedbackPaused, !helperOpen, let f = arView.session.currentFrame else { continue }
+            let rel = Pose(f.camera.transform).relative(p)
+            audio.ping(azimuth: rel.azimuth, distance: rel.distance, high: true)
+            haptics.doubleTaps(count: 1, interval: 0)
+            voice.say("QR code, \(Self.rough(rel.distance)), \(Direction.words(rel.azimuth)). "
+                      + "To go to it, choose Go to.", interrupt: false)
+        }
+    }
+
+    func guide(to code: InfoCode) {
+        guide(to: SavedPoint(id: code.id, name: "QR code", position: code.position))
+    }
+
+    func distanceText(to code: InfoCode) -> String {
+        distanceText(to: SavedPoint(id: code.id, name: "", position: code.position))
+    }
+
+    /// Shows the code's content and reads it: text is read aloud, a sound file plays, a web page can be opened.
+    func open(_ code: InfoCode, arrived: Bool) {
+        let lead = arrived ? "Arrived at the QR code." : "QR code."
+        openedCode = code
+        if code.isAudio, let url = code.url {
+            voice.say("\(lead) Playing its audio.")
+            playCodeAudio(url)
+        } else if code.url != nil {
+            voice.say("\(lead) It links to \(code.shortName). Choose Open page to read it.")
+        } else {
+            voice.say("\(lead) It says: \(code.payload)")
+        }
+    }
+
+    func readCodeAloud() {
+        guard let code = openedCode else { return }
+        voice.say(code.url == nil ? code.payload : "This QR code links to \(code.shortName).")
+    }
+
+    func playCodeAudio(_ url: URL) {
+        stopCodeAudio()
+        let player = AVPlayer(url: url)
+        codePlayer = player
+        codePlayerObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: player.currentItem, queue: .main
+        ) { [weak self] _ in self?.stopCodeAudio() }
+        player.play()
+        codeAudioPlaying = true
+    }
+
+    func stopCodeAudio() {
+        codePlayer?.pause()
+        codePlayer = nil
+        if let o = codePlayerObserver { NotificationCenter.default.removeObserver(o) }
+        codePlayerObserver = nil
+        codeAudioPlaying = false
     }
 
     // MARK: - Saving the scanned space

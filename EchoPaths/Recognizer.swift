@@ -5,6 +5,8 @@ import Vision
 /// Nothing leaves the phone.
 struct Recognition {
     struct Person { let azimuth: Float; let distance: Float? }
+    /// A QR code in view: what it says, and where it is in the room (nil when LiDAR can't measure it).
+    struct Code { let payload: String; let position: SIMD3<Float>?; let azimuth: Float }
 
     var people: [Person] = []
     /// Spoken name of the object at the center of the view, such as "Curtain".
@@ -13,6 +15,8 @@ struct Recognition {
     var objectConfident = false
     /// Text read from a sign or label near the center.
     var text: String?
+    /// QR codes anywhere in view, such as the info codes next to artworks in a museum.
+    var codes: [Code] = []
 }
 
 enum Recognizer {
@@ -57,7 +61,11 @@ enum Recognizer {
         text.minimumTextHeight = 0.03
         text.regionOfInterest = CGRect(x: 0.1, y: 0.15, width: 0.8, height: 0.7)
 
-        var requests: [VNRequest] = objects ? [humans, classify] : []
+        // QR codes anywhere in the picture. Fast; range is about 10 times the code's width.
+        let barcodes = VNDetectBarcodesRequest()
+        barcodes.symbologies = [.qr]
+
+        var requests: [VNRequest] = objects ? [humans, classify, barcodes] : []
         if readText { requests.append(text) }
         try? handler.perform(requests)
 
@@ -76,6 +84,15 @@ enum Recognizer {
             }
         }
         result.people.sort { ($0.distance ?? 99) < ($1.distance ?? 99) }
+
+        for obs in (barcodes.results ?? []) {
+            guard let payload = obs.payloadStringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !payload.isEmpty else { continue }
+            let raw = rawPoint(CGPoint(x: obs.boundingBox.midX, y: obs.boundingBox.midY), orientation)
+            let p = DepthScan.worldPoint(frame, rawX: raw.x, rawY: raw.y)
+            let az = p.map { pose.relative($0).azimuth } ?? Float(obs.boundingBox.midX - 0.5) * 0.85
+            result.codes.append(.init(payload: payload, position: p, azimuth: az))
+        }
 
         if let best = (classify.results ?? []).first(where: { names[$0.identifier] != nil && $0.confidence >= 0.15 }) {
             let name = names[best.identifier]!

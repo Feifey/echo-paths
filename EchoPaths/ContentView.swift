@@ -1,4 +1,5 @@
 import RealityKit
+import SafariServices
 import SwiftUI
 
 /// Root: the AR session always runs underneath.
@@ -12,7 +13,7 @@ struct ContentView: View {
     @AppStorage("hasOnboarded") private var hasOnboarded = false
     /// Bump when the app changes enough that people should hear setup again.
     @AppStorage("setupVersion") private var setupVersion = 0
-    private static let currentSetupVersion = 4
+    private static let currentSetupVersion = 5
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -84,6 +85,7 @@ struct MainView: View {
         // VoiceOver Magic Tap (two-finger double-tap): the most-used action.
         .accessibilityAction(.magicTap) { echo.describeAhead() }
         .sheet(isPresented: $showPlaces) { PlacesSheet(echo: echo) }
+        .sheet(item: $echo.openedCode) { code in CodeSheet(echo: echo, code: code) }
     }
 
     /// Layout by how often each control is used while walking:
@@ -134,7 +136,7 @@ struct MainView: View {
             }
 
             BigButton(title: "What's ahead?", systemImage: "eye.fill", prominent: true, large: true,
-                      hint: "Names the object, person or sign in front of the camera, with its distance.",
+                      hint: "Names the object, person or sign in front of the camera, with its distance. Reads a QR code within reach.",
                       inputLabels: ["What's ahead", "Ahead", "Describe"]) {
                 echo.describeAhead()
             }
@@ -231,6 +233,40 @@ struct PlacesSheet: View {
                     }
                 }
 
+                if !echo.codes.isEmpty {
+                    Section("QR codes found") {
+                        ForEach(echo.codes) { code in
+                            let distance = echo.distanceText(to: code)
+                            Button {
+                                echo.guide(to: code)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "qrcode")
+                                        .font(.title2)
+                                        .foregroundStyle(.yellow)
+                                        .accessibilityHidden(true)
+                                    Text(code.shortName)
+                                        .font(.title2.weight(.bold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                    Spacer(minLength: 8)
+                                    Text(distance)
+                                        .font(.title3)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(minHeight: 60)
+                            }
+                            .accessibilityLabel("QR code, \(code.shortName), \(distance.spokenForm)")
+                            .accessibilityHint("Guides you to the code, then reads it.")
+                            .accessibilityAction(named: "Read now") { dismiss(); echo.open(code, arrived: false) }
+                            .contextMenu {
+                                Button("Read now", systemImage: "text.bubble") { dismiss(); echo.open(code, arrived: false) }
+                            }
+                        }
+                    }
+                }
+
                 if echo.points.isEmpty {
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
@@ -287,6 +323,78 @@ struct PlacesSheet: View {
         }
         .presentationDetents([.large])
     }
+}
+
+// MARK: - QR code content
+
+/// What a QR code holds, in large type, with one clear action for each kind of content.
+struct CodeSheet: View {
+    @ObservedObject var echo: EchoSession
+    let code: InfoCode
+    @Environment(\.dismiss) private var dismiss
+    @State private var showPage = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if let url = code.url {
+                        Text(code.shortName)
+                            .font(.largeTitle.weight(.heavy))
+                        Text(url.absoluteString)
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    } else {
+                        Text(code.payload)
+                            .font(.title.weight(.semibold))
+                            .textSelection(.enabled)
+                    }
+
+                    if code.isAudio, let url = code.url {
+                        actionButton(echo.codeAudioPlaying ? "Stop audio" : "Play audio",
+                                     systemImage: echo.codeAudioPlaying ? "stop.fill" : "play.fill") {
+                            echo.codeAudioPlaying ? echo.stopCodeAudio() : echo.playCodeAudio(url)
+                        }
+                    } else if code.url != nil {
+                        actionButton("Open page", systemImage: "safari.fill") { showPage = true }
+                    }
+                    actionButton("Read aloud", systemImage: "speaker.wave.2.fill", prominent: false) {
+                        echo.readCodeAloud()
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .navigationTitle("QR Code")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .sheet(isPresented: $showPage) {
+            if let url = code.url { SafariView(url: url).ignoresSafeArea() }
+        }
+    }
+
+    private func actionButton(_ title: String, systemImage: String, prominent: Bool = true,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.title2.weight(.bold))
+                .frame(maxWidth: .infinity, minHeight: 64)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(prominent ? .yellow : .gray)
+        .foregroundStyle(prominent ? .black : .white)
+    }
+}
+
+/// An in-app browser, so VoiceOver can read the page and the camera session stays put.
+struct SafariView: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
+    func updateUIViewController(_ vc: SFSafariViewController, context: Context) {}
 }
 
 // MARK: - Helper screen (for a sighted helper)

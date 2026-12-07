@@ -132,6 +132,8 @@ struct OnboardingView: View {
                         text: "Taps get faster as an obstacle gets closer. A steady tick comes from the open path.")
                 InfoRow(symbol: Mode.goTo.symbol, title: "Go to",
                         text: "Choose a saved place, like a door. Follow the sound until you arrive.")
+                InfoRow(symbol: "qrcode", title: "QR codes",
+                        text: "When the camera sees one, a chime comes from it. Choose Go to, then the code, and it's read when you arrive.")
                 InfoRow(symbol: "clock.fill", title: "Directions",
                         text: "Given as clock positions. 12 o'clock is straight ahead, 3 o'clock is right, 6 o'clock is behind, 9 o'clock is left.")
             }
