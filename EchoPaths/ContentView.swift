@@ -14,7 +14,7 @@ struct ContentView: View {
     @AppStorage("hasOnboarded") private var hasOnboarded = false
     /// Bump when the app changes enough that people should hear setup again.
     @AppStorage("setupVersion") private var setupVersion = 0
-    private static let currentSetupVersion = 6
+    private static let currentSetupVersion = 7
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -888,7 +888,8 @@ struct BigLabel: View {
     }
 }
 
-/// Compact buttons for rarely used controls: still 48 pt tall, above Apple's 44 pt minimum.
+/// Compact buttons for rarely used controls: icon only, still 48 pt tall, above Apple's 44 pt minimum.
+/// VoiceOver and Voice Control use the title; with large text, touch and hold shows it (Large Content Viewer).
 struct SmallButton: View {
     let title: String
     let systemImage: String
@@ -900,12 +901,9 @@ struct SmallButton: View {
 
     var body: some View {
         Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.headline.weight(.bold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)   // four fit in a row
+            Image(systemName: systemImage)
+                .font(.title2.weight(.bold))
                 .foregroundStyle(selected ? .black : .white)
-                .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .background(selected ? Color.yellow : Color.black.opacity(contrast == .increased ? 1 : 0.8),
                             in: Capsule())
@@ -917,6 +915,7 @@ struct SmallButton: View {
         .accessibilityHint(hint)
         .accessibilityInputLabels(([title] + inputLabels).map { Text($0) })
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityShowsLargeContentViewer { Label(title, systemImage: systemImage) }
     }
 }
 

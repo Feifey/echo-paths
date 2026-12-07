@@ -24,7 +24,7 @@ The camera only turns on after **Start**. Replay setup any time with **How to us
 
 Black background behind the live camera, one large readout, and buttons placed by how often they're used. From top to bottom:
 
-1. **Pause · Guide · Maps · Helper.** Small buttons (48 pt tall) for rare actions. Pause stops all sound, vibration and speech. Guide plays setup again. Maps is one tap to everything about maps (below). Helper is for a sighted helper.
+1. **Pause · Guide · Maps · Helper.** Small icon-only buttons (48 pt tall) for rare actions. VoiceOver and Voice Control still use their names, and with large text, touch and hold shows the name. Pause stops all sound, vibration and speech. Guide plays setup again. Maps is one tap to everything about maps (below). Helper is for a sighted helper.
 2. **Readout.** Very large text, such as "Clear", "1.4 m" or "Arrived", with an arrow toward the path or place. Tap it to hear it again.
 3. **Explore | Go to…** The two modes. The selected one is yellow with a checkmark.
 4. **What's ahead?** The largest button (130 pt), along the bottom edge, where the thumb reaches it while holding the phone like a flashlight. Says at most two things: the object in the middle of the view and the nearest person, with rough distances ("Chair, 2 meters", "Person, within reach, 1 o'clock"). Sign text follows as a second sentence. Recognition runs in the background once a second, so the answer starts immediately.
