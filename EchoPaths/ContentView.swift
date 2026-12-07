@@ -70,6 +70,7 @@ struct MainView: View {
     let onOpenHelper: () -> Void
     let onOpenSetup: () -> Void
     @State private var showPlaces = false
+    @State private var showMaps = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var pairLayout: AnyLayout {
@@ -87,6 +88,7 @@ struct MainView: View {
         // VoiceOver Magic Tap (two-finger double-tap): the most-used action.
         .accessibilityAction(.magicTap) { echo.describeAhead() }
         .sheet(isPresented: $showPlaces) { PlacesSheet(echo: echo) }
+        .sheet(isPresented: $showMaps) { MapsSheet(echo: echo) }
         .sheet(item: $echo.openedCode) { code in CodeSheet(echo: echo, code: code) }
     }
 
@@ -110,6 +112,11 @@ struct MainView: View {
                             hint: "Plays the setup guide again.",
                             inputLabels: ["How to use", "Help", "Setup guide"]) {
                     onOpenSetup()
+                }
+                SmallButton(title: "Maps", systemImage: "map.fill",
+                            hint: "Save this map, open another one, or view the 3D scan.",
+                            inputLabels: ["Map", "Save map", "Saved maps"]) {
+                    showMaps = true
                 }
                 SmallButton(title: "Helper", systemImage: "person.2.fill",
                             hint: "For a sighted helper: save places and maps.",
@@ -476,9 +483,7 @@ struct HelperView: View {
                 }
                 Menu {
                     Button("Save map…", systemImage: "square.and.arrow.down") { savingMap = true }
-                    Button("Saved maps…", systemImage: "map") { choosingMap = true }
-                        .disabled(!echo.hasSavedMap)
-                    Toggle("Save map automatically", isOn: $echo.autosaveMaps)
+                    Button("Maps and 3D scan…", systemImage: "map") { choosingMap = true }
                     Toggle("Show scan mesh", isOn: $echo.showScan)
                     Button("Replay setup guide", systemImage: "questionmark.circle") { onReplaySetup() }
                 } label: {
@@ -508,7 +513,7 @@ struct HelperGuide: View {
         ("figure.walk", "Walk around the room for about 20 seconds, so the phone can scan it."),
         ("scope", "Aim the cross at a place, like a door, and choose Mark what I'm aiming at. Or stand on a spot and choose Mark where I'm standing. It saves the spot under your feet, so there's no need to point the phone down."),
         ("character.cursor.ibeam", "Pick a name, like Door, or type one."),
-        ("square.and.arrow.down", "Choose More tools, then Save map, and give the map a name, like Studio. The room, its places and QR codes are kept after the app closes. The map also saves itself every 30 seconds. To use it again later, choose More tools, then Saved maps."),
+        ("square.and.arrow.down", "Choose More tools, then Save map, and give the map a name, like Studio. The room, its places and QR codes are kept after the app closes. The map also saves itself every 30 seconds. To use it again later, or to see the 3D scan, choose Maps on the main screen."),
         ("checkmark.circle.fill", "Choose Done and hand the phone back. They choose Go to, then the place, and follow the sound."),
     ]
 
@@ -682,60 +687,114 @@ struct SaveMapSheet: View {
     }
 }
 
-/// Pick a saved map to load, or delete old ones.
+/// Everything about maps in one place, one tap from the main screen:
+/// the map in use, saving it, seeing the 3D scan, and opening or deleting other maps.
 struct MapsSheet: View {
     @ObservedObject var echo: EchoSession
     @Environment(\.dismiss) private var dismiss
+    @State private var saving = false
+    @State private var viewing: ViewTarget?
+
+    enum ViewTarget: Identifiable {
+        case live, saved(SavedMap)
+        var id: String { if case .saved(let m) = self { return m.name }; return "live" }
+    }
+
+    private var currentName: String { echo.currentMapName ?? "Not saved yet" }
+    private var savedText: String {
+        if let at = echo.lastSavedAt { return "Saved \(at.formatted(.relative(presentation: .named)))" }
+        if echo.autosaveMaps { return echo.currentMapName == nil ? "Saves itself as \(EchoSession.autoMapName)" : "Saves itself every 30 seconds" }
+        return "Not saved since the app opened"
+    }
 
     var body: some View {
         NavigationStack {
             List {
+                Section("In use") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(currentName).font(.title2.weight(.bold))
+                        Text(savedText).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .combine)
+
+                    Button { saving = true } label: {
+                        Label(echo.currentMapName == nil ? "Save map…" : "Save as…", systemImage: "square.and.arrow.down")
+                            .font(.title3.weight(.semibold)).frame(minHeight: 48)
+                    }
+                    Button { viewing = .live } label: {
+                        Label("View 3D scan", systemImage: "cube.transparent")
+                            .font(.title3.weight(.semibold)).frame(minHeight: 48)
+                    }
+                    .accessibilityHint("Shows what the camera has scanned, with places and QR codes. For a sighted helper.")
+                    Toggle("Save automatically", isOn: $echo.autosaveMaps)
+                        .font(.title3)
+                        .frame(minHeight: 48)
+                }
+
                 Section {
                     ForEach(echo.savedMaps) { map in
-                        Button {
-                            echo.loadMap(map)
-                            dismiss()
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(map.name).font(.title3.weight(.bold))
-                                    Text("Saved \(map.date.formatted(date: .abbreviated, time: .shortened))")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            Button {
+                                echo.loadMap(map)
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(map.name).font(.title3.weight(.bold))
+                                        Text("Saved \(map.date.formatted(date: .abbreviated, time: .shortened))")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if map.name == echo.currentMapName {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(.yellow)
+                                            .accessibilityLabel("In use")
+                                    }
                                 }
-                                Spacer()
-                                if map.name == echo.currentMapName {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(.yellow)
-                                        .accessibilityLabel("Current map")
-                                }
+                                .frame(minHeight: 52)
+                                .contentShape(Rectangle())
                             }
-                            .frame(minHeight: 52)
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Opens this map. Then look around slowly so the phone can find where you are.")
+
+                            Button { viewing = .saved(map) } label: {
+                                Image(systemName: "cube.transparent")
+                                    .font(.title2)
+                                    .frame(width: 48, height: 48)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("View 3D scan of \(map.name)")
                         }
-                        .foregroundStyle(.primary)
-                        .accessibilityHint("Loads this map. Then look around slowly so the phone can find where you are.")
                         .accessibilityAction(named: "Delete") { echo.deleteMap(map) }
                         .contextMenu {
+                            Button("View 3D scan", systemImage: "cube.transparent") { viewing = .saved(map) }
                             Button("Delete", systemImage: "trash", role: .destructive) { echo.deleteMap(map) }
                         }
                     }
                     .onDelete { offsets in
                         offsets.map { echo.savedMaps[$0] }.forEach(echo.deleteMap)
                     }
+                } header: {
+                    Text("Saved maps")
                 } footer: {
-                    Text("Loading a map replaces the places marked since the app opened. Stand where the map was scanned, then look around slowly.")
+                    Text(echo.savedMaps.isEmpty
+                         ? "No saved maps yet. Save this one to keep the room, its places and QR codes."
+                         : "Opening a map replaces the places found since the app opened. Stand where the map was scanned, then look around slowly.")
                 }
             }
-            .navigationTitle("Saved Maps")
+            .navigationTitle("Maps")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { EditButton() }
+                ToolbarItem(placement: .topBarLeading) { if !echo.savedMaps.isEmpty { EditButton() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } }
             }
-            .overlay {
-                if echo.savedMaps.isEmpty {
-                    ContentUnavailableView("No Saved Maps", systemImage: "map",
-                                           description: Text("Choose More tools, then Save map, to keep this room."))
-                }
+        }
+        .sheet(isPresented: $saving) { SaveMapSheet(echo: echo) }
+        .fullScreenCover(item: $viewing) { target in
+            switch target {
+            case .live: ScanViewer { await echo.liveSnapshot() }
+            case .saved(let map): ScanViewer { await EchoSession.snapshot(for: map) }
             }
         }
     }
@@ -844,9 +903,9 @@ struct SmallButton: View {
             Label(title, systemImage: systemImage)
                 .font(.headline.weight(.bold))
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.7)   // four fit in a row
                 .foregroundStyle(selected ? .black : .white)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .background(selected ? Color.yellow : Color.black.opacity(contrast == .increased ? 1 : 0.8),
                             in: Capsule())

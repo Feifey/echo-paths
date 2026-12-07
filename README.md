@@ -24,7 +24,7 @@ The camera only turns on after **Start**. Replay setup any time with **How to us
 
 Black background behind the live camera, one large readout, and buttons placed by how often they're used. From top to bottom:
 
-1. **Pause · Guide · Helper.** Small buttons (48 pt tall) for rare actions. Pause stops all sound, vibration and speech. Guide plays setup again. Helper is for a sighted helper.
+1. **Pause · Guide · Maps · Helper.** Small buttons (48 pt tall) for rare actions. Pause stops all sound, vibration and speech. Guide plays setup again. Maps is one tap to everything about maps (below). Helper is for a sighted helper.
 2. **Readout.** Very large text, such as "Clear", "1.4 m" or "Arrived", with an arrow toward the path or place. Tap it to hear it again.
 3. **Explore | Go to…** The two modes. The selected one is yellow with a checkmark.
 4. **What's ahead?** The largest button (130 pt), along the bottom edge, where the thumb reaches it while holding the phone like a flashlight. Says at most two things: the object in the middle of the view and the nearest person, with rough distances ("Chair, 2 meters", "Person, within reach, 1 o'clock"). Sign text follows as a second sentence. Recognition runs in the background once a second, so the answer starts immediately.
@@ -45,7 +45,7 @@ Each shortcut brings Echo Paths to the front, because the camera only works whil
 
 | Mode | What it does |
 |---|---|
-| **Explore** | The default. The phone taps faster as an obstacle in your 60 cm walking corridor gets closer, from 2 m. **Path sound:** a steady soft tick every 0.8 s from the direction of the open path, also when it's straight ahead. When an obstacle is within 1.5 m, the path moves to the smallest open turn (at least 1.2 m free). The tick pauses while the phone points steeply down (sitting down, reaching). **Blocked** is spoken once, only within 0.5 m with no open path, and not while you're standing still or pointing the phone down. |
+| **Explore** | The default. The phone taps faster as an obstacle in your 60 cm walking corridor gets closer, from 2 m. **Path sound:** a steady soft tick every 0.8 s from the direction of the open path, also when it's straight ahead. When an obstacle is within 1.5 m, the path moves to the smallest open turn (at least 1.2 m free). The tick pauses while the phone points steeply down (sitting down, reaching). If you turn to face a wall or a dead end, the tick keeps coming from the last open path for 30 s, from behind you if that's where it is (the low double pulse), and the readout says "Open path behind you". **Blocked** is spoken once, only within 0.5 m with no open path, and not while you're standing still or pointing the phone down. |
 | **Go to** | Pick a saved place. It says the distance and clock direction, then a sound comes from the place, including from behind you (a low, muffled double pulse, and "Door is behind you. Turn around." is said once). A quick double tap means you're facing it. The distance is spoken every 8 s, obstacles within 0.9 m still tap, and at 0.8 m it says "Arrived at Door" and switches back to Explore. To stop earlier, choose Explore, or Go to… → Stop. |
 | **QR codes** | Works in any mode, for museum and exhibition labels. When the camera first sees a QR code, a chime comes from its direction and it says the artwork's name: "QR code: Water Lilies, 3 meters, 2 o'clock. To go to it, choose Go to." The name is the first phrase of a text code ("Untitled (Echo), 2026. A large…" → "Untitled (Echo)"), the title of a linked web page (fetched once, from the code's own address), or a sound file's name. Two codes with the same name become "Water Lilies" and "Water Lilies 2". Each code is remembered where it is in the room, saved with the map, and listed under **Go to… → QR codes found**. Go to guides you there and, within 1 m, reads it: text is read aloud, a link to a sound file (.mp3, .m4a) plays in the app, and a web page gets an **Open page** button (an in-app browser VoiceOver can read). **What's ahead?** reads a code within 1.2 m right away. A code is found from about 10 times its width, so a 15 cm code from about 1.5 m. |
 
@@ -56,9 +56,17 @@ The sounds are short clicks with overtones, which ears can place much better tha
 For a sighted helper setting up places before the walk. A short guide opens the first time (and from the **?** button). It shows the camera with a crosshair and says what it's aimed at.
 
 - **Mark what I'm aiming at** or **Mark where I'm standing**, then pick a name (Door, Exit, Seat…) or type one. "Where I'm standing" saves the spot under your feet; there's no need to point the phone down.
-- **More tools:** Save map… (you name it, such as "Studio"; the same name replaces that map), Saved maps… (pick one to load, swipe or long-press to delete), Show scan mesh, Replay setup guide.
+- **More tools:** Save map… (you name it, such as "Studio"; the same name replaces that map), Maps and 3D scan…, Show scan mesh, Replay setup guide.
 
-**Learning a space:** the map saves itself every 30 seconds while the space is well scanned, and when the app goes to the background (turn off under More tools → Save map automatically). It saves into the open map, so each visit adds new areas, places and QR codes; with no map open, it saves as "Last walk" (save it under a name to keep it). Next time the app opens, it opens the last map and looks for it. Obstacle taps work while it looks; Go to waits. If the map isn't found within 45 seconds, it says so and learns the current space as a new map.
+## Maps screen
+
+**Maps** on the main screen opens it directly:
+
+- **In use:** the open map's name and when it was last saved, **Save map…** / **Save as…**, **View 3D scan**, and **Save automatically**.
+- **Saved maps:** tap a name to open it; the cube button views its 3D scan; swipe or long-press to delete.
+- **3D scan:** the LiDAR surfaces, colored by type (walls gray, floor blue, furniture orange, doors yellow), with places as yellow balls and QR codes as white tiles, each with its name. The ceiling is hidden so you can look into the room from above. Drag to turn, pinch to zoom. It also says how many square meters of floor were scanned. Gaps show spots the scan missed; walk there to fill them in. ARKit's map file only keeps the points it needs to recognize the room, so the surfaces are saved next to it in their own file. Maps saved before this version show those points only.
+
+**Learning a space:** the map saves itself every 30 seconds while the space is well scanned, and when the app goes to the background (turn off under Maps → Save automatically). It saves into the open map, so each visit adds new areas, places and QR codes; with no map open, it saves as "Last walk" (save it under a name to keep it). Next time the app opens, it opens the last map and looks for it. Obstacle taps work while it looks; Go to waits. If the map isn't found within 45 seconds, it says so and learns the current space as a new map.
 
 Maps are stored only on the phone, in the app's private storage, one file per map. After loading a map, stand where it was scanned and look around slowly; the app says "Found Studio. Your places are back."
 
@@ -80,6 +88,6 @@ With a free Apple ID, the app stops opening after 7 days. Press Run again to ren
 
 1. Open **Helper** and walk around the room for 20 to 30 seconds so the scan fills in.
 2. Aim at the door, tap **Mark what I'm aiming at**, then **Door**. Mark another object too.
-3. **More tools → Save map…**, name it (for example "Classroom"), then **Done**. On demo day, **More tools → Saved maps… → Classroom**.
+3. **Maps → Save map…**, name it (for example "Classroom"). Check **View 3D scan** to see that the whole room was picked up. On demo day, **Maps → Classroom**.
 4. A blindfolded volunteer wearing AirPods walks in **Explore** to feel obstacle taps, then chooses **Go to… → Door** and walks there by sound and taps alone.
 5. **Museum label:** print a code from `design/qr-demo/` (at least 15 cm wide) and tape it on a wall next to a "painting". Walk past it in Explore: a chime and "QR code, 2 meters, 1 o'clock". Choose **Go to… → QR codes found**, follow the sound, and hear the artwork's description on arrival.

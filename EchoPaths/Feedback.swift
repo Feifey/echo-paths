@@ -147,8 +147,9 @@ final class SpatialAudio {
         let mag = abs(azimuth)
         let wide = mag < 0.5 ? mag * 1.8 : 0.9 + (min(mag, .pi) - 0.5) * (.pi - 0.9) / (.pi - 0.5)
         let a = wide * (azimuth < 0 ? -1 : 1)
-        // Headphones blur front and back. Muffle sounds behind you so they're easy to tell apart.
-        player.occlusion = wide > .pi / 2 ? -8 - 12 * (wide - .pi / 2) / (.pi / 2) : 0
+        // Behind already has its own sound (the low double pulse), so only muffle it a little:
+        // strong muffling made it too quiet to hear.
+        player.occlusion = wide > .pi / 2 ? -3 : 0
         let d = min(max(distance, 1), 6)
         // The listener faces -z, so "straight ahead" is (0, 0, -d).
         player.position = AVAudio3DPoint(x: sin(a) * d, y: 0, z: -cos(a) * d)
@@ -156,9 +157,13 @@ final class SpatialAudio {
         if !player.isPlaying { player.play() }
     }
 
-    /// A soft tick from the direction of the open path (Explore).
+    /// A soft tick from the direction of the open path (Explore). Behind you, it's the low double pulse.
     func tick(azimuth: Float) {
-        play(pathTick, azimuth: azimuth, distance: 2, volume: 0.55)
+        if abs(azimuth) > .pi / 2 {
+            play(behindPing, azimuth: azimuth, distance: 2, volume: 0.9)
+        } else {
+            play(pathTick, azimuth: azimuth, distance: 2, volume: 0.55)
+        }
     }
 
     private func startIfNeeded() {
@@ -181,8 +186,10 @@ final class SpatialAudio {
         let out = buffer.floatChannelData![0], src = single.floatChannelData![0]
         for i in 0..<Int(total) { out[i] = 0 }
         for i in 0..<Int(single.frameLength) {
-            out[i] = src[i]
-            out[i + Int(single.frameLength + gap)] = src[i]
+            // Low notes sound quieter than high ones at the same level, so boost them.
+            let v = max(-1, min(1, src[i] * 1.6))
+            out[i] = v
+            out[i + Int(single.frameLength + gap)] = v
         }
         return buffer
     }

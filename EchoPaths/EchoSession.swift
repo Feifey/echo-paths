@@ -217,6 +217,9 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     /// Explore: keep suggesting the same side for a few seconds instead of flipping left and right.
     private var preferredSide: Float = 0
     private var preferredSideUntil: CFTimeInterval = 0
+    /// Explore: the last direction that had an open path. When you turn to face a wall,
+    /// the tick keeps coming from there, from behind you if that's where it is.
+    private var lastOpen: (direction: SIMD3<Float>, time: CFTimeInterval)?
 
     private var reading: DepthReading?
     private var analyzing = false
@@ -252,6 +255,8 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     /// Where an unnamed walk is saved. Naming it (Helper → Save map…) keeps it for good.
     static let autoMapName = "Last walk"
     private var nextAutosave: CFTimeInterval = 0
+    /// When the open map (or "Last walk") was last written, for the Maps screen.
+    @Published private(set) var lastSavedAt: Date?
     private var savingMap = false
     private var relocalizingSince: CFTimeInterval?
     private let saving = DispatchQueue(label: "echo.save", qos: .utility)
@@ -426,6 +431,32 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         obstacleTaps(now, ahead: r.ahead, range: 2.0)
         let pathAzimuth = updatePath(r, pose, now)
         let distance = String(format: "%.1f m", r.ahead)
+
+        if let az = pathAzimuth {
+            lastOpen = (simd_normalize(pose.forward * cos(az) + pose.right * sin(az)), now)
+        } else if let open = lastOpen, now - open.time < 30 {
+            // Nothing open in view, but there was a moment ago: point back to it, even behind you.
+            let az = azimuth(of: open.direction, from: pose)
+            if abs(az) > 0.35 {
+                let words = Direction.isBehind(az) ? "behind you" : "at \(Direction.words(az))"
+                if !lookingDown, now >= nextPing {
+                    audio.tick(azimuth: az)
+                    nextPing = now + 0.8
+                }
+                setReadout(Readout(symbol: "arrow.up", arrow: quantized(az), headline: distance,
+                                   detail: "Open path \(words)"))
+                if r.ahead < 0.5 {
+                    if blockedSince == nil { blockedSince = now }
+                    if !saidBlocked, now - blockedSince! >= 1.0, active, !lookingDown {
+                        voice.say("Blocked. Open path \(words).", interrupt: false)
+                        saidBlocked = true
+                    }
+                } else {
+                    speakDirectionIfNeeded("Open path \(words)", now)
+                }
+                return
+            }
+        }
 
         // Stuck: very close and nowhere open.
         if pathAzimuth == nil {
@@ -974,6 +1005,8 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     private func writeMap(named name: String, done: @escaping (Bool) -> Void) {
         savingMap = true
+        // The map file has no 3D surfaces, so save the LiDAR mesh next to it, for the 3D view.
+        let meshAnchors = arView.session.currentFrame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
         arView.session.getCurrentWorldMap { [weak self] map, _ in
             guard let self else { return }
             guard let map else {
@@ -987,10 +1020,12 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
                     let data = try NSKeyedArchiver.archivedData(withRootObject: map, requiringSecureCoding: true)
                     try data.write(to: Self.url(forMap: name), options: .atomic)
                     ok = true
+                    let mesh = ScanMesh(anchors: meshAnchors)
+                    if !mesh.isEmpty { try? mesh.data().write(to: Self.meshURL(forMap: name), options: .atomic) }
                 } catch {}
                 DispatchQueue.main.async {
                     self.savingMap = false
-                    if ok { self.lastMapName = name; self.refreshMaps() }
+                    if ok { self.lastMapName = name; self.lastSavedAt = Date(); self.refreshMaps() }
                     done(ok)
                 }
             }
@@ -1030,6 +1065,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         relocalizingSince = nil
         motion.removeAll()
         path = .straight
+        lastOpen = nil
         observedFloor = nil
         arView.session.run(makeConfig(), options: [.resetTracking, .removeExistingAnchors])
         voice.say("Couldn't find \(missing) here, so I'm learning this space as a new map. "
@@ -1038,6 +1074,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     func deleteMap(_ saved: SavedMap) {
         try? FileManager.default.removeItem(at: saved.url)
+        try? FileManager.default.removeItem(at: Self.meshURL(forMap: saved.name))
         if currentMapName == saved.name { currentMapName = nil }
         if lastMapName == saved.name { lastMapName = nil }
         refreshMaps()
@@ -1070,6 +1107,42 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     private static func url(forMap name: String) -> URL {
         mapsFolder.appendingPathComponent(name).appendingPathExtension("worldmap")
+    }
+
+    private static func meshURL(forMap name: String) -> URL {
+        mapsFolder.appendingPathComponent(name).appendingPathExtension("scanmesh")
+    }
+
+    // MARK: - 3D view
+
+    /// What has been scanned since the app opened (or since the map was found), with its places and QR codes.
+    func liveSnapshot() async -> ScanSnapshot? {
+        let anchors = arView.session.currentFrame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
+        let markers = points.map { ScanMarker(kind: .place, name: $0.name, position: $0.position) }
+            + codes.map { ScanMarker(kind: .code, name: $0.title, position: $0.position) }
+        let title = currentMapName.map { "\($0) (now)" } ?? "This Scan"
+        let mesh = await Task.detached(priority: .userInitiated) { ScanMesh(anchors: anchors) }.value
+        return ScanSnapshot(title: title, mesh: mesh, markers: markers, featurePoints: [])
+    }
+
+    /// A saved map: its surfaces (if saved with them), places and QR codes, read from its files.
+    static func snapshot(for saved: SavedMap) async -> ScanSnapshot? {
+        await Task.detached(priority: .userInitiated) {
+            guard let map = readMap(saved.url) else { return nil }
+            var markers: [ScanMarker] = []
+            for a in map.anchors {
+                guard let n = a.name else { continue }
+                if n.hasPrefix(pointPrefix) {
+                    markers.append(ScanMarker(kind: .place, name: String(n.dropFirst(pointPrefix.count)), position: position(of: a)))
+                } else if n.hasPrefix(codePrefix) {
+                    let title = n.dropFirst(codePrefix.count).components(separatedBy: codeSeparator).first ?? "QR code"
+                    markers.append(ScanMarker(kind: .code, name: title, position: position(of: a)))
+                }
+            }
+            let mesh = (try? Data(contentsOf: meshURL(forMap: saved.name))).flatMap { ScanMesh(data: $0) } ?? ScanMesh()
+            return ScanSnapshot(title: saved.name, mesh: mesh, markers: markers,
+                                featurePoints: mesh.isEmpty ? map.rawFeaturePoints.points : [])
+        }.value
     }
 
     /// Map names become file names, so drop characters files can't use.
@@ -1156,6 +1229,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
                 // The room's coordinates just moved to match the map: forget positions from before.
                 motion.removeAll()
                 path = .straight
+                lastOpen = nil
                 observedFloor = nil
                 nextAutosave = CACurrentMediaTime() + 10
                 haptics.success()

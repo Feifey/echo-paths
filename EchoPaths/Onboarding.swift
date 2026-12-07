@@ -142,7 +142,7 @@ struct OnboardingView: View {
         case .mainScreen:
             VStack(spacing: 12) {
                 InfoRow(symbol: "rectangle.split.3x1", title: "1. Small buttons at the top",
-                        text: "Pause stops all sound and vibration. Guide plays this setup again. Helper is for a sighted helper.")
+                        text: "Pause stops all sound and vibration. Guide plays this setup again. Maps saves or opens a map. Helper is for a sighted helper.")
                 InfoRow(symbol: "rectangle.fill", title: "2. Readout",
                         text: "Large distance and direction. Tap it to hear it again.")
                 InfoRow(symbol: "figure.walk", title: "3. Explore and Go to",
