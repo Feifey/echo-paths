@@ -368,12 +368,26 @@ struct CodeSheet: View {
                     } else if code.url != nil {
                         actionButton("Open page", systemImage: "safari.fill") { showPage = true }
                     }
-                    actionButton("Read aloud", systemImage: "speaker.wave.2.fill", prominent: false) {
-                        echo.readCodeAloud()
+                    actionButton(echo.codeReading ? "Stop reading" : "Read aloud",
+                                 systemImage: echo.codeReading ? "stop.fill" : "speaker.wave.2.fill",
+                                 prominent: code.url == nil) {
+                        echo.toggleCodeReading()
                     }
+
+                    Text("Reading stops when you choose Done or walk away. Walking feedback is off while this is open.")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // VoiceOver Magic Tap (two-finger double-tap) stops or restarts reading.
+            .accessibilityAction(.magicTap) {
+                if code.isAudio, let url = code.url {
+                    echo.codeAudioPlaying ? echo.stopCodeAudio() : echo.playCodeAudio(url)
+                } else {
+                    echo.toggleCodeReading()
+                }
             }
             .navigationTitle("QR Code")
             .navigationBarTitleDisplayMode(.inline)

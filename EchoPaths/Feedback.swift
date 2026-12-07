@@ -220,10 +220,45 @@ final class SpatialAudio {
 }
 
 /// Spoken announcements.
-final class Voice {
+final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     private let synth = AVSpeechSynthesizer()
+    /// A long text being read, such as an artwork description. It can be stopped, unlike a VoiceOver announcement.
+    private var reading: AVSpeechUtterance?
+    /// Called with true when reading starts and false when it ends or is stopped.
+    var onReadingChange: ((Bool) -> Void)?
+
+    override init() {
+        super.init()
+        synth.delegate = self
+    }
 
     var isSpeaking: Bool { synth.isSpeaking }
+
+    /// Reads a long text with the speech voice (VoiceOver's own voice settings when VoiceOver is on),
+    /// so it can be stopped with a button or by walking away.
+    func read(_ text: String) {
+        synth.stopSpeaking(at: .immediate)
+        let u = AVSpeechUtterance(string: text)
+        u.prefersAssistiveTechnologySettings = true
+        if !UIAccessibility.isVoiceOverRunning { u.rate = AVSpeechUtteranceDefaultSpeechRate * 1.05 }
+        reading = u
+        synth.speak(u)
+        onReadingChange?(true)
+    }
+
+    func stopReading() {
+        guard reading != nil else { return }
+        synth.stopSpeaking(at: .word)
+    }
+
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) { ended(u) }
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel u: AVSpeechUtterance) { ended(u) }
+
+    private func ended(_ u: AVSpeechUtterance) {
+        guard u === reading else { return }
+        reading = nil
+        onReadingChange?(false)
+    }
 
     func say(_ text: String, interrupt: Bool = true) {
         // With VoiceOver on, speak through VoiceOver so two voices don't talk over each other.

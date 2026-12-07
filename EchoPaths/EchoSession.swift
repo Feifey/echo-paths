@@ -164,11 +164,17 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     @Published var openedCode: InfoCode? {
         didSet {
             guard openedCode == nil, oldValue != nil else { return }
+            voice.stopReading()
             stopCodeAudio()
+            codeOpenedFrom = nil
             nextPing = 0
         }
     }
     @Published private(set) var codeAudioPlaying = false
+    /// True while an artwork's text is being read aloud.
+    @Published private(set) var codeReading = false
+    /// Where you stood when a code was opened. Walking a meter away closes it, so walking feedback comes back.
+    private var codeOpenedFrom: SIMD3<Float>?
     @Published private(set) var savedMaps: [SavedMap] = []
     /// The map that was last saved or loaded in this session, so saving again can offer the same name.
     @Published private(set) var currentMapName: String?
@@ -271,6 +277,9 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     override init() {
         super.init()
+        voice.onReadingChange = { [weak self] reading in
+            DispatchQueue.main.async { self?.codeReading = reading }
+        }
         migrateOldMap()
         refreshMaps()
         headphonesConnected = audio.headphonesConnected
@@ -388,8 +397,9 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     // MARK: - Feedback loop (20 times a second)
 
     private func tick() {
-        guard !paused, openedCode == nil, let frame = arView.session.currentFrame else { return }
+        guard !paused, let frame = arView.session.currentFrame else { return }
         let now = CACurrentMediaTime()
+        if openedCode != nil { watchWalkingAway(Pose(frame.camera.transform)); return }
         if helperOpen { helperTick(now); return }
         prefetchRecognition(now, frame)
         autosaveIfDue(now, frame)
@@ -931,19 +941,37 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     func open(_ code: InfoCode, arrived: Bool) {
         let lead = arrived ? "Arrived at \(code.title)." : "\(code.title)."
         openedCode = code
+        codeOpenedFrom = arView.session.currentFrame.map { Pose($0.camera.transform).position }
         if code.isAudio, let url = code.url {
             voice.say("\(lead) Playing its audio.")
             playCodeAudio(url)
         } else if code.url != nil {
             voice.say("\(lead) The QR code links to a web page. Choose Open page to read it.")
         } else {
-            voice.say(arrived ? "\(lead) \(code.payload)" : code.payload)
+            voice.read(arrived ? "\(lead) \(code.payload)" : code.payload)
         }
     }
 
-    func readCodeAloud() {
+    /// Read aloud, or stop reading if it's already being read.
+    func toggleCodeReading() {
         guard let code = openedCode else { return }
-        voice.say(code.url == nil ? code.payload : "\(code.title). The QR code links to \(code.site ?? "a web page").")
+        if codeReading { voice.stopReading(); return }
+        if code.url == nil {
+            voice.read(code.payload)
+        } else {
+            voice.say("\(code.title). The QR code links to \(code.site ?? "a web page").")
+        }
+    }
+
+    /// Pointing the phone away isn't a reliable signal (it sways as you stand and listen),
+    /// but walking away is: after a meter, stop reading and bring walking feedback back.
+    private func watchWalkingAway(_ pose: Pose) {
+        guard let from = codeOpenedFrom else { return }
+        var moved = pose.position - from
+        moved.y = 0
+        guard simd_length(moved) > 1.0 else { return }
+        openedCode = nil
+        voice.say("Stopped. Walking feedback is on.")
     }
 
     func playCodeAudio(_ url: URL) {
