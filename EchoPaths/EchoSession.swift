@@ -62,6 +62,9 @@ struct InfoCode: Identifiable, Hashable {
     let id: UUID
     let payload: String
     var position: SIMD3<Float>
+    /// The artwork's name, so several codes in one room can be told apart:
+    /// the first phrase of a text code, the title of a linked web page, or the sound file's name.
+    var title: String
 
     /// A web address, if the code holds one.
     var url: URL? {
@@ -76,13 +79,66 @@ struct InfoCode: Identifiable, Hashable {
         return ["mp3", "m4a", "aac", "wav", "aiff"].contains(ext)
     }
 
-    /// Short enough to say and to show in a list: the website, or the first few words.
-    var shortName: String {
-        if let host = url?.host {
-            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    /// The website, such as "museum.org".
+    var site: String? {
+        url?.host.map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 }
+    }
+
+    /// A first guess at the name, before any web page title arrives.
+    static func initialTitle(for payload: String) -> String {
+        let probe = InfoCode(id: UUID(), payload: payload, position: .zero, title: "")
+        if probe.isAudio, let file = probe.url?.deletingPathExtension().lastPathComponent {
+            return cleanTitle(file.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " "))
         }
-        let words = payload.split(whereSeparator: \.isWhitespace).prefix(5).joined(separator: " ")
-        return words.count < payload.count ? words + "…" : words
+        if let site = probe.site { return site }
+        // "Untitled (Echo), 2026. A large wall piece…" → "Untitled (Echo)"
+        var t = payload.split(whereSeparator: \.isNewline).first.map(String.init) ?? payload
+        for sep in [". ", ", ", " — ", " – ", " - ", "; "] {
+            if let r = t.range(of: sep), t.distance(from: t.startIndex, to: r.lowerBound) >= 3 {
+                t = String(t[..<r.lowerBound])
+            }
+        }
+        return cleanTitle(t)
+    }
+
+    /// At most 8 words, no surrounding spaces or quotes.
+    static func cleanTitle(_ raw: String) -> String {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'“”")))
+        let words = t.split(whereSeparator: \.isWhitespace)
+        return words.count > 8 ? words.prefix(8).joined(separator: " ") + "…" : words.joined(separator: " ")
+    }
+
+    /// The linked page's own title ("Water Lilies | City Museum" → "Water Lilies").
+    /// Only the scanned code's own address is fetched, once, when the code is first found.
+    static func fetchPageTitle(_ url: URL) async -> String? {
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, http.statusCode < 400 else { return nil }
+        let head = data.prefix(300_000)
+        guard let html = String(data: head, encoding: .utf8) ?? String(data: head, encoding: .isoLatin1) else { return nil }
+        let patterns = [
+            #"<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']"#,
+            #"<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']"#,
+            #"<title[^>]*>([^<]+)</title>"#,
+        ]
+        for pattern in patterns {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                  let m = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+                  let r = Range(m.range(at: 1), in: html) else { continue }
+            var t = String(html[r])
+            for (entity, char) in [("&amp;", "&"), ("&#39;", "'"), ("&#039;", "'"), ("&quot;", "\""),
+                                   ("&rsquo;", "’"), ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">")] {
+                t = t.replacingOccurrences(of: entity, with: char)
+            }
+            for sep in [" | ", " – ", " — ", " - ", " · "] {
+                if let r = t.range(of: sep), t.distance(from: t.startIndex, to: r.lowerBound) >= 3 {
+                    t = String(t[..<r.lowerBound])
+                }
+            }
+            let clean = cleanTitle(t)
+            if !clean.isEmpty { return clean }
+        }
+        return nil
     }
 }
 
@@ -179,6 +235,26 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     private var pendingStanding: SIMD3<Float>?
     private var routeObserver: NSObjectProtocol?
     private var codePlayer: AVPlayer?
+    /// Each QR code is also an anchor in the map, so it's saved with the map and back on the next visit.
+    private var codeAnchors: [UUID: ARAnchor] = [:]   // code id → its anchor
+    private static let codePrefix = "qr:"
+    private static let codeSeparator = "\u{1F}"
+
+    /// Learning a space: the map saves itself while you walk, and opens again next time.
+    @Published var autosaveMaps = UserDefaults.standard.object(forKey: "autosaveMaps") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autosaveMaps, forKey: "autosaveMaps") }
+    }
+    /// The map that opens automatically next time.
+    private var lastMapName: String? {
+        get { UserDefaults.standard.string(forKey: "lastMapName") }
+        set { UserDefaults.standard.set(newValue, forKey: "lastMapName") }
+    }
+    /// Where an unnamed walk is saved. Naming it (Helper → Save map…) keeps it for good.
+    static let autoMapName = "Last walk"
+    private var nextAutosave: CFTimeInterval = 0
+    private var savingMap = false
+    private var relocalizingSince: CFTimeInterval?
+    private let saving = DispatchQueue(label: "echo.save", qos: .utility)
     private var codePlayerObserver: NSObjectProtocol?
 
     private static let pointPrefix = "ep:"
@@ -214,11 +290,21 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         arView.session.delegate = self
         arView.renderOptions.insert(.disableMotionBlur)
         applyDebugOptions()
-        arView.session.run(makeConfig())
-
         let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
+
+        // Learning: open the map from last time, so its places and QR codes come back on their own.
+        if autosaveMaps, let name = lastMapName, let saved = savedMaps.first(where: { $0.name == name }),
+           let map = Self.readMap(saved.url) {
+            currentMapName = name
+            wasRelocalizing = true
+            relocalizingSince = nil
+            arView.session.run(makeConfig(map: map))
+            voice.say("Echo Paths is on. Opening the map \(name). Look around slowly so I can find where you are. Obstacle taps work meanwhile.")
+            return
+        }
+        arView.session.run(makeConfig())
         voice.say("Echo Paths is on. Explore mode. Walk slowly for 5 seconds while the phone scans the room.")
     }
 
@@ -301,8 +387,21 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         let now = CACurrentMediaTime()
         if helperOpen { helperTick(now); return }
         prefetchRecognition(now, frame)
+        autosaveIfDue(now, frame)
         guard !feedbackPaused else { return }
-        guard case .normal = frame.camera.trackingState else {
+
+        // Looking for a saved map: obstacle taps still work (they only need the last few seconds of movement),
+        // but Go to waits until the map is found. Give up after 45 seconds and start a new scan.
+        var relocalizing = false
+        if case .limited(.relocalizing) = frame.camera.trackingState { relocalizing = true }
+        if relocalizing {
+            if relocalizingSince == nil { relocalizingSince = now }
+            if now - relocalizingSince! > 45 { startNewScan(); return }
+        } else {
+            relocalizingSince = nil
+        }
+        let normal: Bool = { if case .normal = frame.camera.trackingState { return true }; return false }()
+        guard normal || (relocalizing && mode == .explore) else {
             setReadout(.scanning(status))
             return
         }
@@ -713,28 +812,84 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: - QR codes
 
-    /// Remembers each code where it was seen. A new code is announced once, with a chime from its direction.
+    /// Remembers each code where it was seen, named after its artwork.
+    /// A new code is announced once, with a chime from its direction.
     private func noteCodes(_ found: [Recognition.Code], announce: Bool) {
+        guard !wasRelocalizing else { return }   // wait until the saved map (and its codes) is found
         for c in found {
             guard let p = c.position else { continue }   // no distance yet: wait until LiDAR measures it
             if let i = codes.firstIndex(where: { $0.payload == c.payload }) {
-                codes[i].position = p                     // the latest sighting is usually the closest, so the best
+                // The latest sighting is usually the closest, so the most accurate.
+                let moved = simd_distance(codes[i].position, p) > 0.3
+                codes[i].position = p
                 if target?.id == codes[i].id { target?.position = p }
+                if moved { anchor(codes[i]) }
                 continue
             }
-            let code = InfoCode(id: UUID(), payload: c.payload, position: p)
+            var code = InfoCode(id: UUID(), payload: c.payload, position: p, title: "")
+            code.title = uniqueTitle(InfoCode.initialTitle(for: c.payload), for: code.id)
             codes.append(code)
-            guard announce, !feedbackPaused, !helperOpen, let f = arView.session.currentFrame else { continue }
-            let rel = Pose(f.camera.transform).relative(p)
-            audio.ping(azimuth: rel.azimuth, distance: rel.distance, high: true)
-            haptics.doubleTaps(count: 1, interval: 0)
-            voice.say("QR code, \(Self.rough(rel.distance)), \(Direction.words(rel.azimuth)). "
-                      + "To go to it, choose Go to.", interrupt: false)
+            anchor(code)
+
+            // A web page's own title names the artwork better than the website does. Wait up to 4 s for it.
+            let codeID = code.id
+            if let url = code.url, !code.isAudio {
+                Task { @MainActor [weak self] in
+                    let title = await InfoCode.fetchPageTitle(url)
+                    guard let self else { return }
+                    if let title, let i = self.codes.firstIndex(where: { $0.id == codeID }) {
+                        self.codes[i].title = self.uniqueTitle(title, for: codeID)
+                        if self.target?.id == codeID {
+                            self.target = SavedPoint(id: codeID, name: self.codes[i].title,
+                                                     position: self.codes[i].position)
+                        }
+                        self.anchor(self.codes[i])
+                    }
+                    if announce { self.announce(codeID) }
+                }
+            } else if announce {
+                self.announce(codeID)
+            }
         }
     }
 
+    private func announce(_ codeID: UUID) {
+        guard let code = codes.first(where: { $0.id == codeID }), openedCode == nil,
+              !feedbackPaused, !helperOpen, !paused, let f = arView.session.currentFrame else { return }
+        let rel = Pose(f.camera.transform).relative(code.position)
+        audio.ping(azimuth: rel.azimuth, distance: rel.distance, high: true)
+        haptics.doubleTaps(count: 1, interval: 0)
+        voice.say("QR code: \(code.title), \(Self.rough(rel.distance)), \(Direction.words(rel.azimuth)). "
+                  + "To go to it, choose Go to.", interrupt: false)
+    }
+
+    /// Two codes for different works with the same name get "2", "3" so they can be told apart.
+    private func uniqueTitle(_ base: String, for id: UUID) -> String {
+        let base = base.isEmpty ? "QR code" : base
+        let taken = Set(codes.filter { $0.id != id }.map { $0.title.lowercased() })
+        var title = base, n = 2
+        while taken.contains(title.lowercased()) { title = "\(base) \(n)"; n += 1 }
+        return title
+    }
+
+    /// Puts (or moves) the code's anchor, so the next map save includes it.
+    private func anchor(_ code: InfoCode) {
+        if let old = codeAnchors[code.id] { arView.session.remove(anchor: old) }
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4<Float>(code.position.x, code.position.y, code.position.z, 1)
+        let a = ARAnchor(name: Self.codePrefix + code.title + Self.codeSeparator + code.payload, transform: t)
+        codeAnchors[code.id] = a
+        arView.session.add(anchor: a)
+    }
+
+    private func clearCodes() {
+        codes.removeAll()
+        codeAnchors.removeAll()
+        openedCode = nil
+    }
+
     func guide(to code: InfoCode) {
-        guide(to: SavedPoint(id: code.id, name: "QR code", position: code.position))
+        guide(to: SavedPoint(id: code.id, name: code.title, position: code.position))
     }
 
     func distanceText(to code: InfoCode) -> String {
@@ -743,21 +898,21 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Shows the code's content and reads it: text is read aloud, a sound file plays, a web page can be opened.
     func open(_ code: InfoCode, arrived: Bool) {
-        let lead = arrived ? "Arrived at the QR code." : "QR code."
+        let lead = arrived ? "Arrived at \(code.title)." : "\(code.title)."
         openedCode = code
         if code.isAudio, let url = code.url {
             voice.say("\(lead) Playing its audio.")
             playCodeAudio(url)
         } else if code.url != nil {
-            voice.say("\(lead) It links to \(code.shortName). Choose Open page to read it.")
+            voice.say("\(lead) The QR code links to a web page. Choose Open page to read it.")
         } else {
-            voice.say("\(lead) It says: \(code.payload)")
+            voice.say(arrived ? "\(lead) \(code.payload)" : code.payload)
         }
     }
 
     func readCodeAloud() {
         guard let code = openedCode else { return }
-        voice.say(code.url == nil ? code.payload : "This QR code links to \(code.shortName).")
+        voice.say(code.url == nil ? code.payload : "\(code.title). The QR code links to \(code.site ?? "a web page").")
     }
 
     func playCodeAudio(_ url: URL) {
@@ -781,50 +936,110 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: - Saving the scanned space
 
-    /// Saves the scan and its places under a name. Saving with an existing name replaces that map.
+    /// Saves the scan, its places and QR codes under a name. Saving with an existing name replaces that map.
     func saveMap(named rawName: String) {
         let name = Self.cleanMapName(rawName)
         guard !name.isEmpty else { return }
+        writeMap(named: name) { [weak self] ok in
+            guard let self else { return }
+            guard ok else {
+                self.voice.say("Couldn't save yet. Walk around and scan a bit more, then try again.")
+                return
+            }
+            self.currentMapName = name
+            self.haptics.success()
+            let count = self.points.count
+            self.voice.say("Saved map \(name), with \(count) place\(count == 1 ? "" : "s").")
+        }
+    }
+
+    /// Every 30 seconds while the space is well mapped, save into the open map, or "Last walk" if none is open.
+    /// Each visit adds to the map: new areas, places and QR codes.
+    private func autosaveIfDue(_ now: CFTimeInterval, _ frame: ARFrame) {
+        guard autosaveMaps, now >= nextAutosave, !savingMap, !wasRelocalizing else { return }
+        guard case .normal = frame.camera.trackingState,
+              frame.worldMappingStatus == .mapped || frame.worldMappingStatus == .extending else { return }
+        nextAutosave = now + 30
+        writeMap(named: currentMapName ?? Self.autoMapName) { _ in }
+    }
+
+    /// Saves right away, such as when the app goes to the background.
+    func saveNow() {
+        guard autosaveMaps, timer != nil, !wasRelocalizing, !savingMap,
+              let f = arView.session.currentFrame,
+              f.worldMappingStatus == .mapped || f.worldMappingStatus == .extending else { return }
+        let task = UIApplication.shared.beginBackgroundTask(withName: "Save map")
+        writeMap(named: currentMapName ?? Self.autoMapName) { _ in UIApplication.shared.endBackgroundTask(task) }
+    }
+
+    private func writeMap(named name: String, done: @escaping (Bool) -> Void) {
+        savingMap = true
         arView.session.getCurrentWorldMap { [weak self] map, _ in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                guard let map else {
-                    self.voice.say("Couldn't save yet. Walk around and scan a bit more, then try again.")
-                    return
-                }
+            guard let self else { return }
+            guard let map else {
+                DispatchQueue.main.async { self.savingMap = false; done(false) }
+                return
+            }
+            self.saving.async {
+                var ok = false
                 do {
                     try FileManager.default.createDirectory(at: Self.mapsFolder, withIntermediateDirectories: true)
                     let data = try NSKeyedArchiver.archivedData(withRootObject: map, requiringSecureCoding: true)
                     try data.write(to: Self.url(forMap: name), options: .atomic)
-                    self.currentMapName = name
-                    self.refreshMaps()
-                    self.haptics.success()
-                    let count = self.points.count
-                    self.voice.say("Saved map \(name), with \(count) place\(count == 1 ? "" : "s").")
-                } catch {
-                    self.voice.say("Couldn't save the map. Try again.")
+                    ok = true
+                } catch {}
+                DispatchQueue.main.async {
+                    self.savingMap = false
+                    if ok { self.lastMapName = name; self.refreshMaps() }
+                    done(ok)
                 }
             }
         }
     }
 
+    private static func readMap(_ url: URL) -> ARWorldMap? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: data)
+    }
+
     func loadMap(_ saved: SavedMap) {
-        guard let data = try? Data(contentsOf: saved.url),
-              let map = try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: data) else {
+        guard let map = Self.readMap(saved.url) else {
             voice.say("Couldn't open \(saved.name).")
             return
         }
         for id in Array(anchorsByID.keys) { forget(id) }
+        clearCodes()
         select(.explore, announce: false)
         currentMapName = saved.name
+        lastMapName = saved.name
         wasRelocalizing = true
+        relocalizingSince = nil
         arView.session.run(makeConfig(map: map), options: [.resetTracking, .removeExistingAnchors])
         voice.say("Loading \(saved.name). Stand where you scanned and look around slowly so I can find where you are.")
+    }
+
+    /// The saved map wasn't found here: scan this space as a new one instead of waiting forever.
+    private func startNewScan() {
+        let missing = currentMapName ?? "the saved map"
+        for id in Array(anchorsByID.keys) { forget(id) }
+        clearCodes()
+        target = nil
+        mode = .explore
+        currentMapName = nil
+        wasRelocalizing = false
+        relocalizingSince = nil
+        motion.removeAll()
+        path = .straight
+        observedFloor = nil
+        arView.session.run(makeConfig(), options: [.resetTracking, .removeExistingAnchors])
+        voice.say("Couldn't find \(missing) here, so I'm learning this space as a new map. "
+                  + "To try \(missing) again, ask a helper to open it from Saved maps.")
     }
 
     func deleteMap(_ saved: SavedMap) {
         try? FileManager.default.removeItem(at: saved.url)
         if currentMapName == saved.name { currentMapName = nil }
+        if lastMapName == saved.name { lastMapName = nil }
         refreshMaps()
     }
 
@@ -892,6 +1107,18 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
         for a in anchors {
+            // A QR code saved in a loaded map.
+            if let n = a.name, n.hasPrefix(Self.codePrefix), !codeAnchors.values.contains(where: { $0.identifier == a.identifier }) {
+                let parts = n.dropFirst(Self.codePrefix.count).components(separatedBy: Self.codeSeparator)
+                guard parts.count == 2, !codes.contains(where: { $0.payload == parts[1] }) else {
+                    session.remove(anchor: a)   // an older copy of a code that's already known
+                    continue
+                }
+                let code = InfoCode(id: UUID(), payload: parts[1], position: Self.position(of: a), title: parts[0])
+                codes.append(code)
+                codeAnchors[code.id] = a
+                continue
+            }
             guard let n = a.name, n.hasPrefix(Self.pointPrefix), anchorsByID[a.identifier] == nil else { continue }
             let name = String(n.dropFirst(Self.pointPrefix.count))
             anchorsByID[a.identifier] = a
@@ -901,6 +1128,13 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
+        // When a saved map is found, ARKit moves its anchors into place.
+        for (codeID, a) in codeAnchors {
+            guard let updated = anchors.first(where: { $0.identifier == a.identifier }),
+                  let i = codes.firstIndex(where: { $0.id == codeID }) else { continue }
+            codes[i].position = Self.position(of: updated)
+            if target?.id == codeID { target?.position = codes[i].position }
+        }
         for a in anchors where anchorsByID[a.identifier] != nil {
             let pos = Self.position(of: a)
             if let i = points.firstIndex(where: { $0.id == a.identifier }) { points[i].position = pos }
@@ -918,8 +1152,15 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             status = "Ready"
             if wasRelocalizing {
                 wasRelocalizing = false
+                relocalizingSince = nil
+                // The room's coordinates just moved to match the map: forget positions from before.
+                motion.removeAll()
+                path = .straight
+                observedFloor = nil
+                nextAutosave = CACurrentMediaTime() + 10
                 haptics.success()
-                voice.say("Map \(currentMapName ?? "") found. Its places are back.")
+                let extra = codes.isEmpty ? "" : " and QR codes"
+                voice.say("Found \(currentMapName ?? "the map"). Its places\(extra) are back.")
             }
         case .notAvailable:
             status = "Camera tracking isn't available"

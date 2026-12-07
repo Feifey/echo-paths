@@ -8,12 +8,13 @@ import SwiftUI
 /// A sighted helper opens the Helper screen to mark places.
 struct ContentView: View {
     @StateObject private var echo = EchoSession.shared
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showOnboarding = false
     @State private var showHelper = false
     @AppStorage("hasOnboarded") private var hasOnboarded = false
     /// Bump when the app changes enough that people should hear setup again.
     @AppStorage("setupVersion") private var setupVersion = 0
-    private static let currentSetupVersion = 5
+    private static let currentSetupVersion = 6
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -42,6 +43,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: showOnboarding) { _, shown in echo.paused = shown }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { echo.saveNow() } }
         .onChange(of: showHelper) { _, open in
             echo.helperOpen = open
             if open { echo.speak("Helper screen. This is for a sighted helper to save places.") }
@@ -246,7 +248,7 @@ struct PlacesSheet: View {
                                         .font(.title2)
                                         .foregroundStyle(.yellow)
                                         .accessibilityHidden(true)
-                                    Text(code.shortName)
+                                    Text(code.title)
                                         .font(.title2.weight(.bold))
                                         .foregroundStyle(.primary)
                                         .lineLimit(2)
@@ -257,7 +259,7 @@ struct PlacesSheet: View {
                                 }
                                 .frame(minHeight: 60)
                             }
-                            .accessibilityLabel("QR code, \(code.shortName), \(distance.spokenForm)")
+                            .accessibilityLabel("\(code.title), QR code, \(distance.spokenForm)")
                             .accessibilityHint("Guides you to the code, then reads it.")
                             .accessibilityAction(named: "Read now") { dismiss(); echo.open(code, arrived: false) }
                             .contextMenu {
@@ -338,9 +340,9 @@ struct CodeSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    Text(code.title)
+                        .font(.largeTitle.weight(.heavy))
                     if let url = code.url {
-                        Text(code.shortName)
-                            .font(.largeTitle.weight(.heavy))
                         Text(url.absoluteString)
                             .font(.body)
                             .foregroundStyle(.secondary)
@@ -476,6 +478,7 @@ struct HelperView: View {
                     Button("Save map…", systemImage: "square.and.arrow.down") { savingMap = true }
                     Button("Saved maps…", systemImage: "map") { choosingMap = true }
                         .disabled(!echo.hasSavedMap)
+                    Toggle("Save map automatically", isOn: $echo.autosaveMaps)
                     Toggle("Show scan mesh", isOn: $echo.showScan)
                     Button("Replay setup guide", systemImage: "questionmark.circle") { onReplaySetup() }
                 } label: {
@@ -505,7 +508,7 @@ struct HelperGuide: View {
         ("figure.walk", "Walk around the room for about 20 seconds, so the phone can scan it."),
         ("scope", "Aim the cross at a place, like a door, and choose Mark what I'm aiming at. Or stand on a spot and choose Mark where I'm standing. It saves the spot under your feet, so there's no need to point the phone down."),
         ("character.cursor.ibeam", "Pick a name, like Door, or type one."),
-        ("square.and.arrow.down", "Choose More tools, then Save map, and give the map a name, like Studio. The room and its places are kept after the app closes. To use it again later, choose More tools, then Saved maps."),
+        ("square.and.arrow.down", "Choose More tools, then Save map, and give the map a name, like Studio. The room, its places and QR codes are kept after the app closes. The map also saves itself every 30 seconds. To use it again later, choose More tools, then Saved maps."),
         ("checkmark.circle.fill", "Choose Done and hand the phone back. They choose Go to, then the place, and follow the sound."),
     ]
 
