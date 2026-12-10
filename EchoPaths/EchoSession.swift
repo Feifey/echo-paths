@@ -433,15 +433,15 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     /// Explore = haptic cane + path sound.
-    /// - Taps speed up as something in your 60 cm walking corridor gets closer, from 1 m.
+    /// - Taps speed up as something in your 60 cm walking corridor gets closer, from 1.5 m.
     /// - Path sound: a steady tick every 0.8 s from the open path's direction. When something is within
-    ///   1 m, the path bends toward the smallest open turn; otherwise it's straight ahead.
+    ///   1.5 m, the path bends toward the smallest open turn; otherwise it's straight ahead.
     /// - "Blocked" is spoken once, only within 0.5 m with no open path, and not while you're standing
     ///   still or looking down (sitting down, reaching for a chair). The taps still warn you.
     private func exploreTick(_ now: CFTimeInterval, _ pose: Pose, lookingDown: Bool) {
         guard let r = reading else { setReadout(.scanning("Measuring the space")); return }
         let active = isWalkingOrTurning(now, pose)
-        obstacleTaps(now, ahead: r.ahead, range: 1.0)
+        obstacleTaps(now, ahead: r.ahead, range: 1.5)
         let pathAzimuth = updatePath(r, pose, now)
         let distance = String(format: "%.1f m", r.ahead)
 
@@ -471,19 +471,27 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             }
         }
 
-        // Stuck: very close and nowhere open.
+        // Dead end: nothing open in view. Say which way to turn, and tick from that side.
         if pathAzimuth == nil {
+            let side = turnSide(r, pose, now)
+            let words = side < 0 ? "left" : "right"
+            let sideAz = side * Float.pi / 2
+            if !lookingDown, now >= nextPing {
+                audio.tick(azimuth: sideAz)
+                nextPing = now + 0.8
+            }
             if r.ahead < 0.5 {
                 if blockedSince == nil { blockedSince = now }
-                setReadout(Readout(symbol: "hand.raised.fill", arrow: nil, headline: "Blocked",
-                                   detail: "No open path. Turn slowly."))
+                setReadout(Readout(symbol: "hand.raised.fill", arrow: quantized(sideAz), headline: "Blocked",
+                                   detail: "Turn \(words)"))
                 if !saidBlocked, now - blockedSince! >= 1.0, active, !lookingDown {
-                    voice.say("Blocked. Turn slowly to find a path.", interrupt: false)
+                    voice.say("Blocked. Turn \(words).", interrupt: false)
                     saidBlocked = true
                 }
             } else {
-                setReadout(Readout(symbol: "exclamationmark.triangle.fill", arrow: nil, headline: distance,
-                                   detail: "No open path. Turn slowly."))
+                setReadout(Readout(symbol: "arrow.up", arrow: quantized(sideAz), headline: distance,
+                                   detail: "No open path ahead. Turn \(words)"))
+                speakDirectionIfNeeded("Turn \(words)", now)
             }
             return
         }
@@ -508,9 +516,9 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
         // Straight ahead is the path.
         lastSpokenDirection = ""
-        if r.ahead >= 1.0 {
+        if r.ahead >= 1.5 {
             setReadout(Readout(symbol: "checkmark.circle.fill", arrow: nil, headline: "Clear",
-                               detail: "No obstacle within 1 m"))
+                               detail: "No obstacle within 1.5 m"))
         } else {
             setReadout(Readout(symbol: "exclamationmark.triangle.fill", arrow: nil, headline: distance,
                                detail: "Obstacle in your path"))
@@ -520,7 +528,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     /// Where the open path goes, relative to where the phone points: 0 = straight ahead, nil = nowhere open.
     /// Keeps a chosen bend while it's still open, so the sound doesn't jump around as you turn.
     private func updatePath(_ r: DepthReading, _ pose: Pose, _ now: CFTimeInterval) -> Float? {
-        if r.ahead >= 1.0 { path = .straight; return 0 }
+        if r.ahead >= 1.5 { path = .straight; return 0 }
 
         if case .bend(let d) = path {
             let az = azimuth(of: d, from: pose)
@@ -542,6 +550,26 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         if r.ahead >= 1.0 { path = .straight; return 0 }       // nothing better, but still a step or two of room
         path = .none
         return nil
+    }
+
+    /// Which way to turn at a dead end: -1 left, 1 right.
+    /// The side with more room in view wins; if they're about the same, the side of the last open path,
+    /// then the side suggested last time. Kept for 4 seconds so it doesn't flip while you turn.
+    private func turnSide(_ r: DepthReading, _ pose: Pose, _ now: CFTimeInterval) -> Float {
+        if now < preferredSideUntil, preferredSide != 0 { return preferredSide }
+        let left = r.binAzimuths.indices.filter { r.binAzimuths[$0] < 0 }.map { r.bins[$0] }.max() ?? 0
+        let right = r.binAzimuths.indices.filter { r.binAzimuths[$0] > 0 }.map { r.bins[$0] }.max() ?? 0
+        var side: Float
+        if abs(left - right) > 0.2 {
+            side = left > right ? -1 : 1
+        } else if let open = lastOpen, now - open.time < 30, abs(azimuth(of: open.direction, from: pose)) > 0.05 {
+            side = azimuth(of: open.direction, from: pose) < 0 ? -1 : 1
+        } else {
+            side = preferredSide != 0 ? preferredSide : 1
+        }
+        preferredSide = side
+        preferredSideUntil = now + 4
+        return side
     }
 
     /// True if you've moved 25 cm or turned about 15° in the last 1.5 seconds.
