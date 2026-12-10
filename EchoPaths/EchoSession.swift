@@ -430,15 +430,15 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     /// Explore = haptic cane + path sound.
-    /// - Taps speed up as something in your 60 cm walking corridor gets closer, from 2 m.
+    /// - Taps speed up as something in your 60 cm walking corridor gets closer, from 1 m.
     /// - Path sound: a steady tick every 0.8 s from the open path's direction. When something is within
-    ///   1.5 m, the path bends toward the smallest open turn; otherwise it's straight ahead.
+    ///   1 m, the path bends toward the smallest open turn; otherwise it's straight ahead.
     /// - "Blocked" is spoken once, only within 0.5 m with no open path, and not while you're standing
     ///   still or looking down (sitting down, reaching for a chair). The taps still warn you.
     private func exploreTick(_ now: CFTimeInterval, _ pose: Pose, lookingDown: Bool) {
         guard let r = reading else { setReadout(.scanning("Measuring the space")); return }
         let active = isWalkingOrTurning(now, pose)
-        obstacleTaps(now, ahead: r.ahead, range: 2.0)
+        obstacleTaps(now, ahead: r.ahead, range: 1.0)
         let pathAzimuth = updatePath(r, pose, now)
         let distance = String(format: "%.1f m", r.ahead)
 
@@ -505,9 +505,9 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
         // Straight ahead is the path.
         lastSpokenDirection = ""
-        if r.ahead >= 2.0 {
+        if r.ahead >= 1.0 {
             setReadout(Readout(symbol: "checkmark.circle.fill", arrow: nil, headline: "Clear",
-                               detail: "No obstacle within 2 m"))
+                               detail: "No obstacle within 1 m"))
         } else {
             setReadout(Readout(symbol: "exclamationmark.triangle.fill", arrow: nil, headline: distance,
                                detail: "Obstacle in your path"))
@@ -517,7 +517,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     /// Where the open path goes, relative to where the phone points: 0 = straight ahead, nil = nowhere open.
     /// Keeps a chosen bend while it's still open, so the sound doesn't jump around as you turn.
     private func updatePath(_ r: DepthReading, _ pose: Pose, _ now: CFTimeInterval) -> Float? {
-        if r.ahead >= 1.5 { path = .straight; return 0 }
+        if r.ahead >= 1.0 { path = .straight; return 0 }
 
         if case .bend(let d) = path {
             let az = azimuth(of: d, from: pose)
