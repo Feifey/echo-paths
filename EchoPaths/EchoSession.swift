@@ -185,6 +185,8 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var aimText = ""
     /// The scan mesh, on the Helper screen only. On every time Helper opens; the helper can turn it off.
     @Published var showScan = true { didSet { applyDebugOptions() } }
+    /// A place the helper tapped on screen (its yellow ball), to move, rename or delete.
+    @Published var tappedPlace: SavedPoint?
 
     /// True while onboarding is on screen: no feedback at all.
     var paused = false
@@ -326,6 +328,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     func start() {
         guard supportsLiDAR, timer == nil else { return }
         arView.session.delegate = self
+        arView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
         arView.renderOptions.insert(.disableMotionBlur)
         applyDebugOptions()
         let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.tick() }
@@ -364,6 +367,25 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     /// The scan mesh, drawn by the app as see-through lines over the camera: where there are lines, it's scanned.
     /// (RealityKit's own scene-understanding debug view doesn't always show up, so it isn't used.)
+    /// On the Helper screen, tapping near a yellow ball (within 60 pt on screen) picks that place.
+    @objc private func handleTap(_ g: UITapGestureRecognizer) {
+        guard helperOpen, let f = arView.session.currentFrame else { return }
+        let tap = g.location(in: arView)
+        let camera = Pose(f.camera.transform)
+        var best: (SavedPoint, CGFloat)?
+        for p in points {
+            guard camera.relative(p.position).distance < 15, let s = arView.project(p.position) else { continue }
+            // project() also returns points behind the camera: keep only those in front.
+            let toPoint = p.position - camera.position
+            guard simd_dot(toPoint, camera.forward) > 0 else { continue }
+            let d = hypot(s.x - tap.x, s.y - tap.y)
+            if d < 60, d < (best?.1 ?? .infinity) { best = (p, d) }
+        }
+        guard let (p, _) = best else { return }
+        haptics.doubleTaps(count: 1, interval: 0)
+        tappedPlace = p
+    }
+
     private func applyDebugOptions() {
         arView.debugOptions = []
         clearMeshOverlay()

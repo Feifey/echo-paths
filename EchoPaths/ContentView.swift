@@ -452,6 +452,8 @@ struct HelperView: View {
     @State private var editingPlaces = false
     /// A place being moved: the Mark buttons move it instead of making a new one.
     @State private var moving: SavedPoint?
+    @State private var renaming: SavedPoint?
+    @State private var newName = ""
     @AppStorage("seenHelperGuide") private var seenHelperGuide = false
 
     var body: some View {
@@ -484,14 +486,14 @@ struct HelperView: View {
             .readableBackground(RoundedRectangle(cornerRadius: 18))
 
             Text(moving.map { "Moving \($0.name). Aim the cross at its new spot, or stand there." }
-                 ?? "Aim the cross at a place, like a door, then choose Mark.")
+                 ?? "Aim the cross at a place, like a door, then choose Mark. Tap a yellow ball to change it.")
                 .font(.body.weight(.semibold))
                 .multilineTextAlignment(.center)
                 .padding(12)
                 .readableBackground(RoundedRectangle(cornerRadius: 14))
 
             Spacer(minLength: 0)
-            Reticle().accessibilityHidden(true)
+            Reticle().accessibilityHidden(true).allowsHitTesting(false)
             Text(echo.aimText.isEmpty ? "Measuring…" : "Aiming at: \(echo.aimText)")
                 .font(.title3.weight(.bold))
                 .foregroundStyle(.yellow)
@@ -555,6 +557,26 @@ struct HelperView: View {
             }
         }
         .padding(16)
+        // Tapping a yellow ball on screen picks that place.
+        .confirmationDialog(echo.tappedPlace?.name ?? "",
+                            isPresented: Binding(get: { echo.tappedPlace != nil }, set: { if !$0 { echo.tappedPlace = nil } }),
+                            titleVisibility: .visible, presenting: echo.tappedPlace) { p in
+            Button("Move") {
+                moving = p
+                echo.speak("Moving \(p.name). Aim the cross at its new spot, then choose Move.")
+            }
+            Button("Rename") { newName = p.name; renaming = p }
+            Button("Delete", role: .destructive) { echo.remove(p) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Rename Place", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Place name", text: $newName)
+            Button("Rename") {
+                if let p = renaming { echo.renamePoint(p, to: newName) }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
         .sheet(isPresented: $editingPlaces) {
             EditPlacesSheet(echo: echo) { p in
                 moving = p
