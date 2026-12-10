@@ -244,6 +244,21 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     private var wasRelocalizing = false { didSet { isFindingMap = wasRelocalizing } }
     /// A saved map is open but the phone hasn't found where it is yet. Saving now would lose its places.
     @Published private(set) var isFindingMap = false
+    /// The 3D scan saved with the open map, from earlier visits. Merged with this visit's scan
+    /// when saving and in the 3D view, so the whole map is kept, not only what was scanned since opening it.
+    private var baseMesh = ScanMesh()
+
+    private func loadBaseMesh(for name: String?) {
+        baseMesh = ScanMesh()
+        guard let name else { return }
+        let url = Self.meshURL(forMap: name)
+        Task.detached(priority: .userInitiated) {
+            let mesh = (try? Data(contentsOf: url)).flatMap { ScanMesh(data: $0) } ?? ScanMesh()
+            await MainActor.run { [weak self] in
+                if self?.currentMapName == name { self?.baseMesh = mesh }
+            }
+        }
+    }
     private var pendingPointed: SIMD3<Float>?
     private var pendingStanding: SIMD3<Float>?
     private var routeObserver: NSObjectProtocol?
@@ -321,6 +336,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             currentMapName = name
             wasRelocalizing = true
             relocalizingSince = nil
+            loadBaseMesh(for: name)
             arView.session.run(makeConfig(map: map))
             voice.say("Echo Paths is on. Opening the map \(name). Look around slowly so I can find where you are. Obstacle taps work meanwhile.")
             return
@@ -1169,6 +1185,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         savingMap = true
         // The map file has no 3D surfaces, so save the LiDAR mesh next to it, for the 3D view.
         let meshAnchors = arView.session.currentFrame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
+        let base = baseMesh
         arView.session.getCurrentWorldMap { [weak self] map, _ in
             guard let self else { return }
             guard let map else {
@@ -1182,7 +1199,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
                     let data = try NSKeyedArchiver.archivedData(withRootObject: map, requiringSecureCoding: true)
                     try data.write(to: Self.url(forMap: name), options: .atomic)
                     ok = true
-                    let mesh = ScanMesh(anchors: meshAnchors)
+                    let mesh = ScanMesh.merged(base: base, with: ScanMesh(anchors: meshAnchors))
                     if !mesh.isEmpty { try? mesh.data().write(to: Self.meshURL(forMap: name), options: .atomic) }
                 } catch {}
                 DispatchQueue.main.async {
@@ -1211,6 +1228,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         lastMapName = saved.name
         wasRelocalizing = true
         relocalizingSince = nil
+        loadBaseMesh(for: saved.name)
         arView.session.run(makeConfig(map: map), options: [.resetTracking, .removeExistingAnchors])
         voice.say("Loading \(saved.name). Stand where you scanned and look around slowly so I can find where you are.")
     }
@@ -1223,6 +1241,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         target = nil
         mode = .explore
         currentMapName = nil
+        baseMesh = ScanMesh()
         wasRelocalizing = false
         relocalizingSince = nil
         motion.removeAll()
@@ -1303,8 +1322,12 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         let anchors = arView.session.currentFrame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
         let markers = points.map { ScanMarker(kind: .place, name: $0.name, position: $0.position) }
             + codes.map { ScanMarker(kind: .code, name: $0.title, position: $0.position) }
-        let title = currentMapName.map { "\($0) (now)" } ?? "This Scan"
-        let mesh = await Task.detached(priority: .userInitiated) { ScanMesh(anchors: anchors) }.value
+        let title = currentMapName.map { wasRelocalizing ? "\($0) (finding it…)" : $0 } ?? "This Scan"
+        // While the map is still being found, this visit's scan isn't lined up with it yet: show the saved scan only.
+        let base = baseMesh, finding = wasRelocalizing
+        let mesh = await Task.detached(priority: .userInitiated) {
+            finding ? base : ScanMesh.merged(base: base, with: ScanMesh(anchors: anchors))
+        }.value
         return ScanSnapshot(title: title, mesh: mesh, markers: markers, featurePoints: [])
     }
 

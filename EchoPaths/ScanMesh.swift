@@ -73,6 +73,39 @@ struct ScanMesh {
         classes = Array(d.subdata(in: fEnd..<(fEnd + fc)))
     }
 
+    private func centroid(_ t: Int) -> SIMD3<Float> {
+        (vertices[Int(faces[t * 3])] + vertices[Int(faces[t * 3 + 1])] + vertices[Int(faces[t * 3 + 2])]) / 3
+    }
+
+    /// The scan from earlier visits plus this visit's. Where this visit scanned again (20 cm cells),
+    /// its newer surfaces replace the old ones, so rescanned areas don't pile up in layers.
+    static func merged(base: ScanMesh, with new: ScanMesh, cell: Float = 0.2) -> ScanMesh {
+        guard !base.isEmpty else { return new }
+        guard !new.isEmpty else { return base }
+        func key(_ p: SIMD3<Float>) -> SIMD3<Int32> {
+            SIMD3<Int32>(Int32((p.x / cell).rounded(.down)), Int32((p.y / cell).rounded(.down)), Int32((p.z / cell).rounded(.down)))
+        }
+        var covered = Set<SIMD3<Int32>>()
+        for t in new.classes.indices { covered.insert(key(new.centroid(t))) }
+        var out = new
+        var remap: [UInt32: UInt32] = [:]
+        for t in base.classes.indices where !covered.contains(key(base.centroid(t))) {
+            for k in 0..<3 {
+                let i = base.faces[t * 3 + k]
+                if let j = remap[i] {
+                    out.faces.append(j)
+                } else {
+                    let j = UInt32(out.vertices.count)
+                    out.vertices.append(base.vertices[Int(i)])
+                    remap[i] = j
+                    out.faces.append(j)
+                }
+            }
+            out.classes.append(base.classes[t])
+        }
+        return out
+    }
+
     /// Square meters of floor that were scanned: a quick check of how much of the room was covered.
     var floorArea: Float {
         var total: Float = 0
