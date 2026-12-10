@@ -228,6 +228,8 @@ struct ReadoutCard: View {
 struct PlacesSheet: View {
     @ObservedObject var echo: EchoSession
     @Environment(\.dismiss) private var dismiss
+    @State private var renaming: SavedPoint?
+    @State private var newName = ""
 
     var body: some View {
         NavigationStack {
@@ -316,8 +318,13 @@ struct PlacesSheet: View {
                             }
                             .accessibilityLabel("\(p.name), \(distance.spokenForm)\(isTarget ? ", current destination" : "")")
                             .accessibilityHint("Guides you here.")
+                            .accessibilityAction(named: "Rename") { newName = p.name; renaming = p }
                             .accessibilityAction(named: "Delete") { echo.remove(p) }
+                            .swipeActions(edge: .leading) {
+                                Button("Rename", systemImage: "pencil") { newName = p.name; renaming = p }.tint(.blue)
+                            }
                             .contextMenu {
+                                Button("Rename", systemImage: "pencil") { newName = p.name; renaming = p }
                                 Button("Delete", systemImage: "trash", role: .destructive) { echo.remove(p) }
                             }
                         }
@@ -328,6 +335,14 @@ struct PlacesSheet: View {
                 }
             }
             .navigationTitle("Choose a Place")
+            .alert("Rename Place", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Place name", text: $newName)
+                Button("Rename") {
+                    if let p = renaming { echo.renamePoint(p, to: newName) }
+                    renaming = nil
+                }
+                Button("Cancel", role: .cancel) { renaming = nil }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { if !echo.points.isEmpty { EditButton() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } }

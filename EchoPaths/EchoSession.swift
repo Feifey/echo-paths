@@ -917,11 +917,15 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Anchors can't change, so a renamed or moved place is a new anchor that replaces the old one.
     private func replace(_ p: SavedPoint, name: String, position: SIMD3<Float>) {
+        let wasTarget = target?.id == p.id
         if let a = anchorsByID[p.id] { arView.session.remove(anchor: a) }
         forget(p.id)
         var t = matrix_identity_float4x4
         t.columns.3 = SIMD4<Float>(position.x, position.y, position.z, 1)
-        arView.session.add(anchor: ARAnchor(name: Self.pointPrefix + name, transform: t))
+        let anchor = ARAnchor(name: Self.pointPrefix + name, transform: t)
+        arView.session.add(anchor: anchor)
+        // Keep guiding to it if it was the destination.
+        if wasTarget { target = SavedPoint(id: anchor.identifier, name: name, position: position) }
         saveIntoOpenMapSoon()
     }
 
