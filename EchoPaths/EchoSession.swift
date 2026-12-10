@@ -287,6 +287,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var lastSavedAt: Date?
     private var savingMap = false
     private var relocalizingSince: CFTimeInterval?
+    private var saidStillFinding = false
     private let saving = DispatchQueue(label: "echo.save", qos: .utility)
     private var codePlayerObserver: NSObjectProtocol?
 
@@ -429,12 +430,18 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         guard !feedbackPaused else { return }
 
         // Looking for a saved map: obstacle taps still work (they only need the last few seconds of movement),
-        // but Go to waits until the map is found. Give up after 45 seconds and start a new scan.
+        // but Go to waits until the map is found. Give up after 90 seconds and start a new scan
+        // (saved as a new map, so the saved one is never overwritten).
         var relocalizing = false
         if case .limited(.relocalizing) = frame.camera.trackingState { relocalizing = true }
         if relocalizing {
-            if relocalizingSince == nil { relocalizingSince = now }
-            if now - relocalizingSince! > 45 { startNewScan(); return }
+            if relocalizingSince == nil { relocalizingSince = now; saidStillFinding = false }
+            if !saidStillFinding, now - relocalizingSince! > 30 {
+                saidStillFinding = true
+                voice.say("Still looking for \(currentMapName ?? "the map"). Go to where you started scanning it, "
+                          + "and look around slowly at walls and furniture.", interrupt: false)
+            }
+            if now - relocalizingSince! > 90 { startNewScan(); return }
         } else {
             relocalizingSince = nil
         }
@@ -895,9 +902,19 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
+    /// Places are only saved while tracking is steady; otherwise their position could be off.
+    private var trackingIsSteady: Bool {
+        guard let f = arView.session.currentFrame, case .normal = f.camera.trackingState else { return false }
+        return true
+    }
+
     func savePoint(named name: String, standingHere: Bool) {
         guard !wasRelocalizing else {
             voice.say("Still finding \(currentMapName ?? "the map"). Look around slowly, then save the place again.")
+            return
+        }
+        guard trackingIsSteady else {
+            voice.say("The camera lost track for a moment. Hold steady, look around slowly, then save the place again.")
             return
         }
         guard let pos = standingHere ? pendingStanding : (pendingPointed ?? pendingStanding) else {
@@ -956,6 +973,10 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     func movePoint(_ p: SavedPoint, standingHere: Bool) {
         guard !wasRelocalizing else {
             voice.say("Still finding \(currentMapName ?? "the map"). Look around slowly, then move the place again.")
+            return
+        }
+        guard trackingIsSteady else {
+            voice.say("The camera lost track for a moment. Hold steady, look around slowly, then move the place again.")
             return
         }
         guard let pos = standingHere ? pendingStanding : (pendingPointed ?? pendingStanding) else {
@@ -1162,14 +1183,36 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
-    /// Every 30 seconds while the space is well mapped, save into the open map, or "Last walk" if none is open.
+    /// Every 30 seconds while the space is well mapped, save into the open map, or a new map if none is open.
     /// Each visit adds to the map: new areas, places and QR codes.
     private func autosaveIfDue(_ now: CFTimeInterval, _ frame: ARFrame) {
         guard autosaveMaps, now >= nextAutosave, !savingMap, !wasRelocalizing else { return }
         guard case .normal = frame.camera.trackingState,
               frame.worldMappingStatus == .mapped || frame.worldMappingStatus == .extending else { return }
         nextAutosave = now + 30
-        writeMap(named: currentMapName ?? Self.autoMapName) { _ in }
+        autosave { _ in }
+    }
+
+    /// Saves into the open map. A new scan gets its own new map ("Walk Dec 10 3.42 PM"),
+    /// so it never overwrites an earlier one.
+    private func autosave(done: @escaping (Bool) -> Void) {
+        let name = currentMapName ?? newWalkName()
+        writeMap(named: name) { [weak self] ok in
+            if ok, let self, self.currentMapName == nil {
+                self.currentMapName = name
+                self.baseMesh = ScanMesh()
+            }
+            done(ok)
+        }
+    }
+
+    private func newWalkName() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d h.mm a"
+        let base = "Walk " + f.string(from: Date())
+        var name = base, n = 2
+        while mapExists(named: name) { name = "\(base) (\(n))"; n += 1 }
+        return name
     }
 
     /// Saves right away, such as when the app goes to the background.
@@ -1178,7 +1221,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
               let f = arView.session.currentFrame,
               f.worldMappingStatus == .mapped || f.worldMappingStatus == .extending else { return }
         let task = UIApplication.shared.beginBackgroundTask(withName: "Save map")
-        writeMap(named: currentMapName ?? Self.autoMapName) { _ in UIApplication.shared.endBackgroundTask(task) }
+        autosave { _ in UIApplication.shared.endBackgroundTask(task) }
     }
 
     private func writeMap(named name: String, done: @escaping (Bool) -> Void) {
@@ -1249,7 +1292,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         lastOpen = nil
         observedFloor = nil
         arView.session.run(makeConfig(), options: [.resetTracking, .removeExistingAnchors])
-        voice.say("Couldn't find \(missing) here, so I'm learning this space as a new map. "
+        voice.say("Couldn't find \(missing) here, so I'm learning this space as a new map. \(missing) is kept as it was. "
                   + "To try \(missing) again, ask a helper to open it from Saved maps.")
     }
 

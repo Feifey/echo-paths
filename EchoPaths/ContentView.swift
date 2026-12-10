@@ -892,7 +892,7 @@ struct MapsSheet: View {
     private var currentName: String { echo.currentMapName ?? "Not saved yet" }
     private var savedText: String {
         if let at = echo.lastSavedAt { return "Saved \(at.formatted(.relative(presentation: .named)))" }
-        if echo.autosaveMaps { return echo.currentMapName == nil ? "Saves itself as \(EchoSession.autoMapName)" : "Saves itself every 30 seconds" }
+        if echo.autosaveMaps { return echo.currentMapName == nil ? "Saves itself as a new map" : "Saves itself every 30 seconds" }
         return "Not saved since the app opened"
     }
 
