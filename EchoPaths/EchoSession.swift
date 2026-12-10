@@ -247,6 +247,9 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     /// Each QR code is also an anchor in the map, so it's saved with the map and back on the next visit.
     private var codeAnchors: [UUID: ARAnchor] = [:]   // code id → its anchor
     private static let codePrefix = "qr:"
+    /// When each code (by its content) was last announced: a code is announced again
+    /// whenever you come back to it, at most every 30 seconds.
+    private var lastCodeAnnouncement: [String: CFTimeInterval] = [:]
     private static let codeSeparator = "\u{1F}"
 
     /// Learning a space: the map saves itself while you walk, and opens again next time.
@@ -727,9 +730,11 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
                     guard let self else { return }
                     self.describing = false
                     self.noteCodes(rec.codes, announce: false)
-                    if let code = self.codes.first(where: { $0.payload == near.payload }) {
-                        self.open(code, arrived: false)
-                    }
+                    // Not stored yet (for example while the saved map is still being found): read it anyway.
+                    let code = self.codes.first(where: { $0.payload == near.payload })
+                        ?? InfoCode(id: UUID(), payload: near.payload, position: near.position ?? .zero,
+                                    title: InfoCode.initialTitle(for: near.payload))
+                    self.open(code, arrived: false)
                 }
                 return
             }
@@ -856,15 +861,20 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     /// Remembers each code where it was seen, named after its artwork.
     /// A new code is announced once, with a chime from its direction.
     private func noteCodes(_ found: [Recognition.Code], announce: Bool) {
-        guard !wasRelocalizing else { return }   // wait until the saved map (and its codes) is found
         for c in found {
-            guard let p = c.position else { continue }   // no distance yet: wait until LiDAR measures it
+            // Still finding the saved map, or no distance yet: say it's there, but don't store a position
+            // that could be wrong.
+            guard !wasRelocalizing, let p = c.position else {
+                if announce, dueForAnnouncement(c.payload) { announceDirectionOnly(c) }
+                continue
+            }
             if let i = codes.firstIndex(where: { $0.payload == c.payload }) {
                 // The latest sighting is usually the closest, so the most accurate.
                 let moved = simd_distance(codes[i].position, p) > 0.3
                 codes[i].position = p
                 if target?.id == codes[i].id { target?.position = p }
                 if moved { anchor(codes[i]) }
+                if announce, dueForAnnouncement(c.payload) { self.announce(codes[i].id) }
                 continue
             }
             var code = InfoCode(id: UUID(), payload: c.payload, position: p, title: "")
@@ -874,6 +884,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
             // A web page's own title names the artwork better than the website does. Wait up to 4 s for it.
             let codeID = code.id
+            if announce { lastCodeAnnouncement[c.payload] = CACurrentMediaTime() }   // the title may take a moment
             if let url = code.url, !code.isAudio {
                 Task { @MainActor [weak self] in
                     let title = await InfoCode.fetchPageTitle(url)
@@ -894,14 +905,32 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
+    private func dueForAnnouncement(_ payload: String) -> Bool {
+        CACurrentMediaTime() - (lastCodeAnnouncement[payload] ?? 0) > 30
+    }
+
+    private var canAnnounce: Bool { openedCode == nil && !feedbackPaused && !helperOpen && !paused }
+
     private func announce(_ codeID: UUID) {
-        guard let code = codes.first(where: { $0.id == codeID }), openedCode == nil,
-              !feedbackPaused, !helperOpen, !paused, let f = arView.session.currentFrame else { return }
+        guard let code = codes.first(where: { $0.id == codeID }), canAnnounce,
+              let f = arView.session.currentFrame else { return }
+        lastCodeAnnouncement[code.payload] = CACurrentMediaTime()
         let rel = Pose(f.camera.transform).relative(code.position)
         audio.ping(azimuth: rel.azimuth, distance: rel.distance, high: true)
         haptics.doubleTaps(count: 1, interval: 0)
-        voice.say("QR code: \(code.title), \(Self.rough(rel.distance)), \(Direction.words(rel.azimuth)). "
-                  + "To go to it, choose Go to.", interrupt: false)
+        let next = rel.distance < 1.2 ? "To read it, press What's ahead." : "To go to it, choose Go to."
+        voice.say("QR code: \(code.title), \(Self.rough(rel.distance)), \(Direction.words(rel.azimuth)). \(next)",
+                  interrupt: false)
+    }
+
+    /// A code seen without a usable distance: name and direction only.
+    private func announceDirectionOnly(_ c: Recognition.Code) {
+        guard canAnnounce else { return }
+        lastCodeAnnouncement[c.payload] = CACurrentMediaTime()
+        let title = codes.first(where: { $0.payload == c.payload })?.title ?? InfoCode.initialTitle(for: c.payload)
+        audio.ping(azimuth: c.azimuth, distance: 1.5, high: true)
+        haptics.doubleTaps(count: 1, interval: 0)
+        voice.say("QR code: \(title), \(Direction.words(c.azimuth)). Move closer.", interrupt: false)
     }
 
     /// Two codes for different works with the same name get "2", "3" so they can be told apart.
