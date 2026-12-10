@@ -651,14 +651,25 @@ struct NameSheet: View {
 
 // MARK: - Maps
 
-/// The helper types a name for the map. Using an existing name replaces that map.
+/// The helper types a name for the map.
+/// The map in use is updated (its places stay, new ones are added). Another existing map is only replaced on purpose.
 struct SaveMapSheet: View {
     @ObservedObject var echo: EchoSession
+    var onOpened: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var confirmReplace = false
     @FocusState private var focused: Bool
 
     private var cleaned: String { EchoSession.cleanMapName(name) }
+    private var inUse: Bool {
+        guard let current = echo.currentMapName else { return false }
+        return current.caseInsensitiveCompare(cleaned) == .orderedSame
+    }
+    private var other: SavedMap? {
+        inUse ? nil : echo.savedMaps.first { $0.name.caseInsensitiveCompare(cleaned) == .orderedSame }
+    }
+    private var placeCount: String { "\(echo.points.count) place\(echo.points.count == 1 ? "" : "s")" }
 
     var body: some View {
         NavigationStack {
@@ -672,18 +683,39 @@ struct SaveMapSheet: View {
                 } header: {
                     Text("Map name")
                 } footer: {
-                    if echo.mapExists(named: name) {
-                        Text("A map called \(cleaned) already exists. Saving replaces it.")
+                    if inUse && echo.isFindingMap {
+                        Text("Still finding \(cleaned). Look around slowly until the phone says it found it, then save.")
+                    } else if inUse {
+                        Text("\(cleaned) is open. Saving adds the new places and areas to it. Its places stay. Now \(placeCount).")
+                    } else if other != nil {
+                        Text("\(cleaned) isn't open. To add to it, open it first, then add places. Replacing it deletes its old places.")
                     } else {
-                        Text("Saves this room and its \(echo.points.count) place\(echo.points.count == 1 ? "" : "s") on this phone.")
+                        Text("Saves this room and its \(placeCount) on this phone as a new map.")
                     }
                 }
                 Section {
-                    Button(echo.mapExists(named: name) ? "Replace \(cleaned)" : "Save map", action: save)
+                    if let other {
+                        Button("Open \(other.name) to add to it") {
+                            echo.loadMap(other)
+                            dismiss()
+                            onOpened()
+                        }
                         .font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .disabled(cleaned.isEmpty)
+                        Button("Replace \(other.name)", role: .destructive) { confirmReplace = true }
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    } else {
+                        Button(inUse ? "Save to \(cleaned)" : "Save map", action: save)
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .disabled(cleaned.isEmpty || (inUse && echo.isFindingMap))
+                    }
                 }
+            }
+            .confirmationDialog("Replace \(cleaned)?", isPresented: $confirmReplace, titleVisibility: .visible) {
+                Button("Replace", role: .destructive, action: save)
+            } message: {
+                Text("Its old places and QR codes are deleted. This can't be undone.")
             }
             .navigationTitle("Save Map")
             .toolbar {
@@ -711,10 +743,17 @@ struct MapsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var saving = false
     @State private var viewing: ViewTarget?
+    @State private var renaming: SavedMap?
+    @State private var newName = ""
 
     enum ViewTarget: Identifiable {
         case live, saved(SavedMap)
         var id: String { if case .saved(let m) = self { return m.name }; return "live" }
+    }
+
+    private func startRename(_ map: SavedMap) {
+        newName = map.name
+        renaming = map
     }
 
     private var currentName: String { echo.currentMapName ?? "Not saved yet" }
@@ -736,7 +775,7 @@ struct MapsSheet: View {
                     .accessibilityElement(children: .combine)
 
                     Button { saving = true } label: {
-                        Label(echo.currentMapName == nil ? "Save map…" : "Save as…", systemImage: "square.and.arrow.down")
+                        Label(echo.currentMapName.map { "Save to \($0)…" } ?? "Save map…", systemImage: "square.and.arrow.down")
                             .font(.title3.weight(.semibold)).frame(minHeight: 48)
                     }
                     Button { viewing = .live } label: {
@@ -784,8 +823,13 @@ struct MapsSheet: View {
                             .buttonStyle(.borderless)
                             .accessibilityLabel("View 3D scan of \(map.name)")
                         }
+                        .accessibilityAction(named: "Rename") { startRename(map) }
                         .accessibilityAction(named: "Delete") { echo.deleteMap(map) }
+                        .swipeActions(edge: .leading) {
+                            Button("Rename", systemImage: "pencil") { startRename(map) }.tint(.blue)
+                        }
                         .contextMenu {
+                            Button("Rename", systemImage: "pencil") { startRename(map) }
                             Button("View 3D scan", systemImage: "cube.transparent") { viewing = .saved(map) }
                             Button("Delete", systemImage: "trash", role: .destructive) { echo.deleteMap(map) }
                         }
@@ -807,7 +851,19 @@ struct MapsSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } }
             }
         }
-        .sheet(isPresented: $saving) { SaveMapSheet(echo: echo) }
+        .sheet(isPresented: $saving) { SaveMapSheet(echo: echo, onOpened: { dismiss() }) }
+        .alert("Rename Map", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Map name", text: $newName)
+            Button("Rename") {
+                if let map = renaming, !echo.renameMap(map, to: newName) {
+                    echo.speak("Couldn't rename. That name is empty or already used.")
+                }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        } message: {
+            Text("Places and QR codes in the map stay.")
+        }
         .fullScreenCover(item: $viewing) { target in
             switch target {
             case .live: ScanViewer { await echo.liveSnapshot() }

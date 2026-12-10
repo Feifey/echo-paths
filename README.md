@@ -91,3 +91,10 @@ With a free Apple ID, the app stops opening after 7 days. Press Run again to ren
 3. **Maps → Save map…**, name it (for example "Classroom"). Check **View 3D scan** to see that the whole room was picked up. On demo day, **Maps → Classroom**.
 4. A blindfolded volunteer wearing AirPods walks in **Explore** to feel obstacle taps, then chooses **Go to… → Door** and walks there by sound and taps alone.
 5. **Museum label:** print a code from `design/qr-demo/` (at least 15 cm wide) and tape it on a wall next to a "painting". Walk past it in Explore: a chime and "QR code, 2 meters, 1 o'clock". Choose **Go to… → QR codes found**, follow the sound, and hear the artwork's description on arrival.
+
+### Adding to a map and renaming it
+
+- Places a helper saves while a map is open are added to that map right away ("Saved Door, added to Studio"). Its old places stay.
+- **Maps → Save to (map name)** updates the open map. Saving is blocked while the phone is still finding the map, so its places can't be lost.
+- Typing the name of a map that isn't open offers **Open (map) to add to it**; **Replace** asks first.
+- Rename a saved map by swiping right on it, or with the context menu or the VoiceOver Rename action. Its places, QR codes and 3D scan stay.

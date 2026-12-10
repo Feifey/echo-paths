@@ -241,7 +241,9 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     private var nextDirectionSpeech: CFTimeInterval = 0
     private var anchorsByID: [UUID: ARAnchor] = [:]
     private var visuals: [UUID: AnchorEntity] = [:]
-    private var wasRelocalizing = false
+    private var wasRelocalizing = false { didSet { isFindingMap = wasRelocalizing } }
+    /// A saved map is open but the phone hasn't found where it is yet. Saving now would lose its places.
+    @Published private(set) var isFindingMap = false
     private var pendingPointed: SIMD3<Float>?
     private var pendingStanding: SIMD3<Float>?
     private var routeObserver: NSObjectProtocol?
@@ -878,6 +880,10 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func savePoint(named name: String, standingHere: Bool) {
+        guard !wasRelocalizing else {
+            voice.say("Still finding \(currentMapName ?? "the map"). Look around slowly, then save the place again.")
+            return
+        }
         guard let pos = standingHere ? pendingStanding : (pendingPointed ?? pendingStanding) else {
             voice.say("Couldn't save the place. Aim the cross at a surface and try again.")
             return
@@ -886,7 +892,16 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         t.columns.3 = SIMD4<Float>(pos.x, pos.y, pos.z, 1)
         arView.session.add(anchor: ARAnchor(name: Self.pointPrefix + name, transform: t))
         haptics.success()
-        voice.say("Saved \(name).")
+        if let map = currentMapName {
+            voice.say("Saved \(name), added to \(map).")
+            // Write it into the open map right away, so the place is kept even if the app closes.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, !self.savingMap, !self.wasRelocalizing, self.currentMapName == map else { return }
+                self.writeMap(named: map) { _ in }
+            }
+        } else {
+            voice.say("Saved \(name).")
+        }
     }
 
     func remove(_ p: SavedPoint) {
@@ -1071,6 +1086,11 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     func saveMap(named rawName: String) {
         let name = Self.cleanMapName(rawName)
         guard !name.isEmpty else { return }
+        guard !wasRelocalizing else {
+            voice.say("Still finding \(currentMapName ?? "the map"). Look around slowly first, so its places aren't lost.")
+            return
+        }
+        let adding = currentMapName?.caseInsensitiveCompare(name) == .orderedSame
         writeMap(named: name) { [weak self] ok in
             guard let self else { return }
             guard ok else {
@@ -1080,7 +1100,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             self.currentMapName = name
             self.haptics.success()
             let count = self.points.count
-            self.voice.say("Saved map \(name), with \(count) place\(count == 1 ? "" : "s").")
+            self.voice.say("\(adding ? "Updated" : "Saved") map \(name), with \(count) place\(count == 1 ? "" : "s").")
         }
     }
 
@@ -1178,6 +1198,27 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         if currentMapName == saved.name { currentMapName = nil }
         if lastMapName == saved.name { lastMapName = nil }
         refreshMaps()
+    }
+
+    /// Renames a saved map (and its 3D scan). Returns false if the name is empty or taken.
+    @discardableResult
+    func renameMap(_ saved: SavedMap, to rawName: String) -> Bool {
+        let name = Self.cleanMapName(rawName)
+        guard !name.isEmpty else { return false }
+        if name == saved.name { return true }
+        let taken = savedMaps.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame && $0.name != saved.name }
+        guard !taken else { return false }
+        let fm = FileManager.default
+        do {
+            try fm.moveItem(at: saved.url, to: Self.url(forMap: name))
+        } catch { return false }
+        let oldMesh = Self.meshURL(forMap: saved.name)
+        if fm.fileExists(atPath: oldMesh.path) { try? fm.moveItem(at: oldMesh, to: Self.meshURL(forMap: name)) }
+        if currentMapName == saved.name { currentMapName = name }
+        if lastMapName == saved.name { lastMapName = name }
+        refreshMaps()
+        voice.say("Renamed to \(name).")
+        return true
     }
 
     func mapExists(named rawName: String) -> Bool {
