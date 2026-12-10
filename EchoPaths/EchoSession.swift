@@ -995,6 +995,10 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
             voice.say("Couldn't save the place. Aim the cross at a surface and try again.")
             return
         }
+        // Two places with the same name can't be told apart (and moving one leaves the other): number them.
+        var name = name, n = 2
+        let base = name
+        while points.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { name = "\(base) \(n)"; n += 1 }
         var t = matrix_identity_float4x4
         t.columns.3 = SIMD4<Float>(pos.x, pos.y, pos.z, 1)
         arView.session.add(anchor: ARAnchor(name: Self.pointPrefix + name, transform: t))
@@ -1008,10 +1012,12 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     /// Write changes to places into the open map right away, so they're kept even if the app closes.
-    private func saveIntoOpenMapSoon() {
-        guard let map = currentMapName else { return }
+    /// If a save is already running (it may hold the old positions), try again until this one is written.
+    private func saveIntoOpenMapSoon(attempt: Int = 0) {
+        guard let map = currentMapName, attempt < 20 else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self, !self.savingMap, !self.wasRelocalizing, self.currentMapName == map else { return }
+            guard let self, !self.wasRelocalizing, self.currentMapName == map else { return }
+            if self.savingMap { self.saveIntoOpenMapSoon(attempt: attempt + 1); return }
             self.writeMap(named: map) { _ in }
         }
     }
@@ -1056,6 +1062,12 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         guard let pos = standingHere ? pendingStanding : (pendingPointed ?? pendingStanding) else {
             voice.say("Couldn't move \(p.name). Aim the cross at a surface and try again.")
             return
+        }
+        // Copies with the same name (saved twice before names were numbered) would stay behind: remove them too.
+        let copies = points.filter { $0.id != p.id && $0.name.caseInsensitiveCompare(p.name) == .orderedSame }
+        copies.forEach { c in
+            if let a = anchorsByID[c.id] { arView.session.remove(anchor: a) }
+            forget(c.id)
         }
         replace(p, name: p.name, position: pos)
         haptics.success()
