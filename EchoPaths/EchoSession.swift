@@ -361,8 +361,82 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         return c
     }
 
+    /// The scan mesh, drawn by the app as see-through lines over the camera: where there are lines, it's scanned.
+    /// (RealityKit's own scene-understanding debug view doesn't always show up, so it isn't used.)
     private func applyDebugOptions() {
-        arView.debugOptions = showScan ? [.showSceneUnderstanding] : []
+        arView.debugOptions = []
+        clearMeshOverlay()
+        if showScan, let anchors = arView.session.currentFrame?.anchors { updateMeshOverlay(anchors) }
+    }
+
+    private var meshEntities: [UUID: AnchorEntity] = [:]
+    private var meshUpdatedAt: [UUID: CFTimeInterval] = [:]
+    private static let meshMaterial: UnlitMaterial = {
+        var m = UnlitMaterial(color: UIColor(red: 0.2, green: 0.9, blue: 1, alpha: 1))
+        m.blending = .transparent(opacity: .init(floatLiteral: 0.55))
+        m.triangleFillMode = .lines
+        return m
+    }()
+
+    private func clearMeshOverlay() {
+        meshEntities.values.forEach { $0.removeFromParent() }
+        meshEntities.removeAll()
+        meshUpdatedAt.removeAll()
+    }
+
+    /// Each mesh piece is redrawn at most once a second, as ARKit refines it.
+    private func updateMeshOverlay(_ anchors: [ARAnchor]) {
+        guard showScan else { return }
+        let now = CACurrentMediaTime()
+        for case let m as ARMeshAnchor in anchors {
+            if let t = meshUpdatedAt[m.identifier], now - t < 1.0 { continue }
+            meshUpdatedAt[m.identifier] = now
+            guard let resource = Self.meshResource(m.geometry) else { continue }
+            let model = ModelEntity(mesh: resource, materials: [Self.meshMaterial])
+            if let root = meshEntities[m.identifier] {
+                root.children.removeAll()
+                root.addChild(model)
+            } else {
+                let root = AnchorEntity(anchor: m)
+                root.addChild(model)
+                arView.scene.addAnchor(root)
+                meshEntities[m.identifier] = root
+            }
+        }
+    }
+
+    private func removeMeshOverlay(_ anchors: [ARAnchor]) {
+        for case let m as ARMeshAnchor in anchors {
+            meshEntities[m.identifier]?.removeFromParent()
+            meshEntities[m.identifier] = nil
+            meshUpdatedAt[m.identifier] = nil
+        }
+    }
+
+    private static func meshResource(_ g: ARMeshGeometry) -> MeshResource? {
+        let v = g.vertices
+        var positions: [SIMD3<Float>] = []
+        positions.reserveCapacity(v.count)
+        for i in 0..<v.count {
+            let p = v.buffer.contents().advanced(by: v.offset + v.stride * i)
+                .assumingMemoryBound(to: (Float, Float, Float).self).pointee
+            positions.append(SIMD3(p.0, p.1, p.2))
+        }
+        let f = g.faces
+        let count = f.count * f.indexCountPerPrimitive
+        let raw = f.buffer.contents()
+        var indices: [UInt32] = []
+        indices.reserveCapacity(count)
+        for i in 0..<count {
+            indices.append(f.bytesPerIndex == 2
+                ? UInt32(raw.advanced(by: i * 2).assumingMemoryBound(to: UInt16.self).pointee)
+                : raw.advanced(by: i * 4).assumingMemoryBound(to: UInt32.self).pointee)
+        }
+        guard !indices.isEmpty else { return nil }
+        var d = MeshDescriptor(name: "scan")
+        d.positions = MeshBuffers.Positions(positions)
+        d.primitives = .triangles(indices)
+        return try? MeshResource.generate(from: [d])
     }
 
     private func refreshHeadphones() {
@@ -1272,6 +1346,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         wasRelocalizing = true
         relocalizingSince = nil
         loadBaseMesh(for: saved.name)
+        clearMeshOverlay()
         arView.session.run(makeConfig(map: map), options: [.resetTracking, .removeExistingAnchors])
         voice.say("Loading \(saved.name). Stand where you scanned and look around slowly so I can find where you are.")
     }
@@ -1291,6 +1366,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         path = .straight
         lastOpen = nil
         observedFloor = nil
+        clearMeshOverlay()
         arView.session.run(makeConfig(), options: [.resetTracking, .removeExistingAnchors])
         voice.say("Couldn't find \(missing) here, so I'm learning this space as a new map. \(missing) is kept as it was. "
                   + "To try \(missing) again, ask a helper to open it from Saved maps.")
@@ -1428,6 +1504,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
+        updateMeshOverlay(anchors)
         for a in anchors {
             // A QR code saved in a loaded map.
             if let n = a.name, n.hasPrefix(Self.codePrefix), !codeAnchors.values.contains(where: { $0.identifier == a.identifier }) {
@@ -1450,6 +1527,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
+        updateMeshOverlay(anchors)
         // When a saved map is found, ARKit moves its anchors into place.
         for (codeID, a) in codeAnchors {
             guard let updated = anchors.first(where: { $0.identifier == a.identifier }),
@@ -1465,6 +1543,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
+        removeMeshOverlay(anchors)
         for a in anchors where anchorsByID[a.identifier] != nil { forget(a.identifier) }
     }
 
