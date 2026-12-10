@@ -183,8 +183,8 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var headphonesConnected = false
     /// What the helper's aiming cross is pointing at ("Door · 2.3 m").
     @Published private(set) var aimText = ""
-    /// The moving scan mesh (helper screen only) is off by default when Reduce Motion is on.
-    @Published var showScan = !UIAccessibility.isReduceMotionEnabled { didSet { applyDebugOptions() } }
+    /// The scan mesh, on the Helper screen only. On every time Helper opens; the helper can turn it off.
+    @Published var showScan = true { didSet { applyDebugOptions() } }
 
     /// True while onboarding is on screen: no feedback at all.
     var paused = false
@@ -193,6 +193,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         didSet {
             aimText = ""
             if !helperOpen { nextPing = 0 }
+            if helperOpen { showScan = true } else { applyDebugOptions() }
         }
     }
 
@@ -366,7 +367,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     private func applyDebugOptions() {
         arView.debugOptions = []
         clearMeshOverlay()
-        if showScan, let anchors = arView.session.currentFrame?.anchors { updateMeshOverlay(anchors) }
+        if showScan, helperOpen, let anchors = arView.session.currentFrame?.anchors { updateMeshOverlay(anchors) }
     }
 
     private var meshEntities: [UUID: AnchorEntity] = [:]
@@ -386,7 +387,7 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Each mesh piece is redrawn at most once a second, as ARKit refines it.
     private func updateMeshOverlay(_ anchors: [ARAnchor]) {
-        guard showScan else { return }
+        guard showScan, helperOpen else { return }
         let now = CACurrentMediaTime()
         for case let m as ARMeshAnchor in anchors {
             if let t = meshUpdatedAt[m.identifier], now - t < 1.0 { continue }
