@@ -15,6 +15,8 @@ struct ContentView: View {
     /// Bump when the app changes enough that people should hear setup again.
     @AppStorage("setupVersion") private var setupVersion = 0
     private static let currentSetupVersion = 7
+    /// Show the setup guide on every launch (for demos). Set to false to show it only once.
+    private static let setupEveryLaunch = true
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -36,10 +38,11 @@ struct ContentView: View {
             }
         }
         .onAppear {
-            if hasOnboarded && setupVersion >= Self.currentSetupVersion {
-                echo.start()
+            // Prototype for demos: the setup guide opens every time the app starts. Skip goes straight to the end.
+            if Self.setupEveryLaunch || !(hasOnboarded && setupVersion >= Self.currentSetupVersion) {
+                showOnboarding = true
             } else {
-                showOnboarding = true   // first launch, or the app changed: teach it again
+                echo.start()
             }
         }
         .onChange(of: showOnboarding) { _, shown in echo.paused = shown }
