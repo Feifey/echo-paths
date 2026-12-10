@@ -894,19 +894,57 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         haptics.success()
         if let map = currentMapName {
             voice.say("Saved \(name), added to \(map).")
-            // Write it into the open map right away, so the place is kept even if the app closes.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                guard let self, !self.savingMap, !self.wasRelocalizing, self.currentMapName == map else { return }
-                self.writeMap(named: map) { _ in }
-            }
         } else {
             voice.say("Saved \(name).")
+        }
+        saveIntoOpenMapSoon()
+    }
+
+    /// Write changes to places into the open map right away, so they're kept even if the app closes.
+    private func saveIntoOpenMapSoon() {
+        guard let map = currentMapName else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, !self.savingMap, !self.wasRelocalizing, self.currentMapName == map else { return }
+            self.writeMap(named: map) { _ in }
         }
     }
 
     func remove(_ p: SavedPoint) {
         if let a = anchorsByID[p.id] { arView.session.remove(anchor: a) }
         forget(p.id)
+        saveIntoOpenMapSoon()
+    }
+
+    /// Anchors can't change, so a renamed or moved place is a new anchor that replaces the old one.
+    private func replace(_ p: SavedPoint, name: String, position: SIMD3<Float>) {
+        if let a = anchorsByID[p.id] { arView.session.remove(anchor: a) }
+        forget(p.id)
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4<Float>(position.x, position.y, position.z, 1)
+        arView.session.add(anchor: ARAnchor(name: Self.pointPrefix + name, transform: t))
+        saveIntoOpenMapSoon()
+    }
+
+    func renamePoint(_ p: SavedPoint, to raw: String) {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != p.name else { return }
+        replace(p, name: name, position: p.position)
+        voice.say("Renamed to \(name).")
+    }
+
+    /// Moves a place to the cross or to where you stand, as remembered by `prepareMark()`.
+    func movePoint(_ p: SavedPoint, standingHere: Bool) {
+        guard !wasRelocalizing else {
+            voice.say("Still finding \(currentMapName ?? "the map"). Look around slowly, then move the place again.")
+            return
+        }
+        guard let pos = standingHere ? pendingStanding : (pendingPointed ?? pendingStanding) else {
+            voice.say("Couldn't move \(p.name). Aim the cross at a surface and try again.")
+            return
+        }
+        replace(p, name: p.name, position: pos)
+        haptics.success()
+        voice.say("Moved \(p.name).")
     }
 
     func distanceText(to p: SavedPoint) -> String {

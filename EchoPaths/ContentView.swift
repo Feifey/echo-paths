@@ -434,6 +434,9 @@ struct HelperView: View {
     @State private var showGuide = false
     @State private var savingMap = false
     @State private var choosingMap = false
+    @State private var editingPlaces = false
+    /// A place being moved: the Mark buttons move it instead of making a new one.
+    @State private var moving: SavedPoint?
     @AppStorage("seenHelperGuide") private var seenHelperGuide = false
 
     var body: some View {
@@ -465,7 +468,8 @@ struct HelperView: View {
             .padding(12)
             .readableBackground(RoundedRectangle(cornerRadius: 18))
 
-            Text("Aim the cross at a place, like a door, then choose Mark.")
+            Text(moving.map { "Moving \($0.name). Aim the cross at its new spot, or stand there." }
+                 ?? "Aim the cross at a place, like a door, then choose Mark.")
                 .font(.body.weight(.semibold))
                 .multilineTextAlignment(.center)
                 .padding(12)
@@ -483,6 +487,29 @@ struct HelperView: View {
                 .accessibilityAddTraits(.updatesFrequently)
             Spacer(minLength: 0)
 
+            if let p = moving {
+                BigButton(title: "Move \(p.name) to the cross", systemImage: "scope", prominent: true,
+                          hint: "Puts \(p.name) where the cross is aiming.",
+                          inputLabels: ["Move", "Move to aim"]) {
+                    echo.prepareMark()
+                    echo.movePoint(p, standingHere: false)
+                    moving = nil
+                }
+                HStack(spacing: 12) {
+                    BigButton(title: "Move to where I'm standing", systemImage: "figure.stand",
+                              hint: "Puts \(p.name) at your feet.",
+                              inputLabels: ["Move here"]) {
+                        echo.prepareMark()
+                        echo.movePoint(p, standingHere: true)
+                        moving = nil
+                    }
+                    BigButton(title: "Cancel move", systemImage: "xmark.circle",
+                              hint: "Leaves \(p.name) where it was.",
+                              inputLabels: ["Cancel"]) {
+                        moving = nil
+                    }
+                }
+            } else {
             BigButton(title: "Mark what I'm aiming at", systemImage: "scope", prominent: true,
                       hint: "Saves the place under the cross. You'll name it next.",
                       inputLabels: ["Mark", "Mark aim"]) {
@@ -499,6 +526,7 @@ struct HelperView: View {
                     naming = true
                 }
                 Menu {
+                    Button("Edit places…", systemImage: "mappin.and.ellipse") { editingPlaces = true }
                     Button("Save map…", systemImage: "square.and.arrow.down") { savingMap = true }
                     Button("Maps and 3D scan…", systemImage: "map") { choosingMap = true }
                     Toggle("Show scan mesh", isOn: $echo.showScan)
@@ -507,10 +535,17 @@ struct HelperView: View {
                     BigLabel(title: "More tools", systemImage: "ellipsis.circle", selected: false, prominent: false)
                 }
                 .accessibilityLabel("More tools")
-                .accessibilityHint("Save or open a map, show the scan, or replay the setup guide.")
+                .accessibilityHint("Edit places, save or open a map, show the scan, or replay the setup guide.")
+            }
             }
         }
         .padding(16)
+        .sheet(isPresented: $editingPlaces) {
+            EditPlacesSheet(echo: echo) { p in
+                moving = p
+                echo.speak("Moving \(p.name). Aim the cross at its new spot, then choose Move.")
+            }
+        }
         .sheet(isPresented: $naming) { NameSheet(echo: echo, standingHere: markStanding) }
         .sheet(isPresented: $showGuide) { HelperGuide(echo: echo) }
         .sheet(isPresented: $savingMap) { SaveMapSheet(echo: echo) }
@@ -646,6 +681,89 @@ struct NameSheet: View {
     private func save(_ name: String) {
         echo.savePoint(named: name, standingHere: standingHere)
         dismiss()
+    }
+}
+
+/// The helper renames, moves or deletes saved places. Moving happens on the Helper screen, with the cross.
+struct EditPlacesSheet: View {
+    @ObservedObject var echo: EchoSession
+    let onMove: (SavedPoint) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var chosen: SavedPoint?
+    @State private var renaming: SavedPoint?
+    @State private var newName = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if echo.points.isEmpty {
+                    Text("No saved places yet. Aim the cross at a place and choose Mark.")
+                        .font(.body)
+                        .padding(.vertical, 8)
+                } else {
+                    Section {
+                        ForEach(echo.points) { p in
+                            let distance = echo.distanceText(to: p)
+                            Button { chosen = p } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "mappin.circle.fill")
+                                        .font(.title2).foregroundStyle(.yellow)
+                                        .accessibilityHidden(true)
+                                    Text(p.name).font(.title2.weight(.bold)).foregroundStyle(.primary)
+                                    Spacer(minLength: 8)
+                                    Text(distance).font(.title3).foregroundStyle(.secondary)
+                                }
+                                .frame(minHeight: 60)
+                            }
+                            .accessibilityLabel("\(p.name), \(distance.spokenForm)")
+                            .accessibilityHint("Rename, move or delete.")
+                            .accessibilityAction(named: "Rename") { startRename(p) }
+                            .accessibilityAction(named: "Move") { move(p) }
+                            .accessibilityAction(named: "Delete") { echo.remove(p) }
+                            .swipeActions(edge: .leading) {
+                                Button("Rename", systemImage: "pencil") { startRename(p) }.tint(.blue)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button("Delete", systemImage: "trash", role: .destructive) { echo.remove(p) }
+                                Button("Move", systemImage: "arrow.up.and.down.and.arrow.left.and.right") { move(p) }.tint(.orange)
+                            }
+                        }
+                    } footer: {
+                        Text("Changes are saved into the open map.")
+                    }
+                }
+            }
+            .navigationTitle("Edit Places")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .confirmationDialog(chosen?.name ?? "", isPresented: Binding(get: { chosen != nil }, set: { if !$0 { chosen = nil } }),
+                                titleVisibility: .visible, presenting: chosen) { p in
+                Button("Rename") { startRename(p) }
+                Button("Move") { move(p) }
+                Button("Delete", role: .destructive) { echo.remove(p) }
+                Button("Cancel", role: .cancel) {}
+            }
+            .alert("Rename Place", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Place name", text: $newName)
+                Button("Rename") {
+                    if let p = renaming { echo.renamePoint(p, to: newName) }
+                    renaming = nil
+                }
+                Button("Cancel", role: .cancel) { renaming = nil }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func startRename(_ p: SavedPoint) {
+        newName = p.name
+        renaming = p
+    }
+
+    private func move(_ p: SavedPoint) {
+        dismiss()
+        onMove(p)
     }
 }
 

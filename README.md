@@ -98,3 +98,4 @@ With a free Apple ID, the app stops opening after 7 days. Press Run again to ren
 - **Maps → Save to (map name)** updates the open map. Saving is blocked while the phone is still finding the map, so its places can't be lost.
 - Typing the name of a map that isn't open offers **Open (map) to add to it**; **Replace** asks first.
 - Rename a saved map by swiping right on it, or with the context menu or the VoiceOver Rename action. Its places, QR codes and 3D scan stay.
+- **Helper → More tools → Edit places…** lists saved places. Tap one to **Rename**, **Move** or **Delete** it (also by swipe or VoiceOver actions). Move closes the list; on the Helper screen, aim the cross at the new spot and choose **Move to the cross**, or **Move to where I'm standing**. Changes are saved into the open map.
