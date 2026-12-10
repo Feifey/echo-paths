@@ -216,6 +216,8 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
     /// Explore: "Blocked" is said once per time you get stuck, not over and over.
     private var blockedSince: CFTimeInterval?
     private var saidBlocked = false
+    /// Explore: "Too close" is said once each time something gets right in front of the phone.
+    private var saidTooClose = false
     /// Go to: "behind you" is said once until you've turned toward the place.
     private var saidBehind = false
     /// Recent positions and facing, to tell walking or turning apart from standing still.
@@ -442,6 +444,19 @@ final class EchoSession: NSObject, ObservableObject, ARSessionDelegate {
         guard let r = reading else { setReadout(.scanning("Measuring the space")); return }
         let active = isWalkingOrTurning(now, pose)
         obstacleTaps(now, ahead: r.ahead, range: 1.5)
+
+        // Right in front of the phone: the fastest taps, and say so instead of guessing a path.
+        if r.tooClose {
+            setReadout(Readout(symbol: "hand.raised.fill", arrow: nil, headline: "Too close",
+                               detail: "Something is right in front of you. Step back."))
+            if !saidTooClose, !lookingDown {
+                voice.say("Too close. Step back.", interrupt: true)
+                saidTooClose = true
+            }
+            return
+        }
+        saidTooClose = false
+
         let pathAzimuth = updatePath(r, pose, now)
         let distance = String(format: "%.1f m", r.ahead)
 

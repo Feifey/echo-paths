@@ -38,6 +38,9 @@ struct DepthReading {
     var centerPoint: SIMD3<Float>?
     /// The lowest surface seen in this frame (world y), when it's low enough to be the floor.
     var lowestSurface: Float?
+    /// Something is right in front of the camera, closer than LiDAR measures well (about 35 cm).
+    /// Those readings are low-confidence and left out of `ahead`, so without this the view would look clear.
+    var tooClose = false
 }
 
 enum DepthScan {
@@ -83,13 +86,19 @@ enum DepthScan {
         var corridors = Array(repeating: [Float](), count: headings.count)
         var lowHeights: [Float] = []
         let step = 3
+        // The middle of the view, counted before the confidence filter: how much of it is very close.
+        var centerSamples = 0, centerNear = 0
 
         for v in stride(from: 0, to: h, by: step) {
             let row = (depthBase + v * depthRowBytes).assumingMemoryBound(to: Float32.self)
             let confRow = confBase.map { ($0 + v * confRowBytes).assumingMemoryBound(to: UInt8.self) }
             for u in stride(from: 0, to: w, by: step) {
-                if let confRow, confRow[u] < 1 { continue }   // skip low-confidence pixels
                 let d = row[u]
+                if u > w / 4, u < w * 3 / 4, v > h / 4, v < h * 3 / 4 {
+                    centerSamples += 1
+                    if d.isFinite, d > 0, d < 0.35 { centerNear += 1 }
+                }
+                if let confRow, confRow[u] < 1 { continue }   // skip low-confidence pixels
                 guard d.isFinite, d > 0.15, d < maxRange else { continue }
 
                 let p = unproject.world(u: u, v: v, depth: d)
@@ -116,12 +125,14 @@ enum DepthScan {
 
         let clearances = corridors.map { nearest($0) ?? maxRange }
         let centerIndex = headings.firstIndex(of: 0)!
+        let tooClose = centerSamples > 0 && Float(centerNear) / Float(centerSamples) > 0.3
         return DepthReading(
-            ahead: clearances[centerIndex],
+            ahead: tooClose ? min(clearances[centerIndex], 0.3) : clearances[centerIndex],
             bins: clearances,
             binAzimuths: headings,
             centerPoint: worldPoint(frame, rawX: 0.5, rawY: 0.5),
-            lowestSurface: lowest
+            lowestSurface: lowest,
+            tooClose: tooClose
         )
     }
 
